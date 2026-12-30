@@ -7,13 +7,14 @@
 //
 // A troca é registrada em whatsapp_number_changes ANTES do logout. Sem conseguir registrar (tabela
 // ainda não criada, banco fora), não desconecta.
+import { activeLine, digits } from './lines.js';
+
 const STATE_TIMEOUT_MS = 4_000;
 const LOGOUT_TIMEOUT_MS = 10_000;
 const CLOSE_WAIT_MS = 4_000;     // espera o estado sair de open depois do logout
 const CLOSE_GRACE_MS = 1_000;    // a Evolution limpa a sessão antiga logo depois do close
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const digits = jid => String(jid || '').replace(/[:@].*/, '').replace(/\D/g, '') || null;
 
 // 'open' | 'connecting' | 'close' | 'missing' (instância não existe) | null (não deu para saber)
 async function connectionState(evo, instanceName) {
@@ -25,7 +26,7 @@ async function connectionState(evo, instanceName) {
 }
 
 // Número conectado agora: a Evolution é a fonte (o phone do banco é zerado a cada "connecting").
-async function currentPhone(db, evo, companyId, instanceName) {
+export async function currentPhone(db, evo, companyId, instanceName) {
   try {
     const r = await evo(`/instance/fetchInstances?instanceName=${encodeURIComponent(instanceName)}`, { timeoutMs: STATE_TIMEOUT_MS });
     const list = Array.isArray(r.json) ? r.json : [];
@@ -48,10 +49,11 @@ export async function numberChangeInfo(db, companyId) {
 
 // Desde quando (segundos) o número ATUAL é o dono da instância; null = a empresa nunca trocou.
 // A Evolution guarda na mesma instância as mensagens do número anterior: importar e reconciliar só
-// podem trazer o que veio depois do corte (a saída do número antigo). Provisório até a linha virar
-// entidade (docs/roadmap-api/DESENHO-LINHAS-E-RETENCAO.md). Leitura com erro lança: quem chama não
-// importa nem apaga nada sem saber.
-export async function currentNumberSince(db, companyId) {
+// podem trazer o que veio depois do corte (a saída do número antigo). Vale o mais recente entre o
+// início da linha ativa e a última troca registrada (antes da PARTE 2 de supabase_cf_b_lines.sql a
+// linha ainda não tem início). Leitura com erro lança: quem chama não importa nem apaga sem saber.
+export async function currentNumberSince(db, companyId, line) {
+  if (line === undefined) line = await activeLine(db, companyId);
   const { data, error } = await db.from('whatsapp_number_changes')
     .select('old_phone, new_phone, disconnected_at, connected_at')
     .eq('company_id', companyId).in('status', ['disconnected', 'connected'])
@@ -59,7 +61,8 @@ export async function currentNumberSince(db, companyId) {
   if (error) throw new Error(`whatsapp_number_changes: ${error.message}`);
   // Religar o mesmo número não é troca.
   const last = (data || []).find(r => !(r.old_phone && r.old_phone === r.new_phone));
-  const at = last && new Date(last.disconnected_at || last.connected_at).getTime();
+  const at = Math.max(last ? new Date(last.disconnected_at || last.connected_at).getTime() : 0,
+    line?.started_at ? new Date(line.started_at).getTime() : 0);
   return at ? Math.floor(at / 1000) : null;
 }
 

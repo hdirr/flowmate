@@ -1,7 +1,9 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
-> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 e 1 rodadas**). Nenhum
-> código da linha foi escrito ainda. PARTE 1 e 1.9 em 30/12: 1 linha, nada sem linha, nenhuma sem número. Próximo passo: o código da linha. Decisões respondidas em 30/12 (fim do documento).
+> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 e 1 rodadas**). PARTE 1 e 1.9
+> em 30/12: 1 linha, nada sem linha, nenhuma sem número. **Código da linha escrito** (`api/_lib/lines.js`, `src/lib/lines.js`):
+> funciona antes e depois da PARTE 2. **Com ele no ar: rodar a PARTE 1 de novo, conferir a 1.9 (`sem_linha` = 0), PARTE 2 e
+> PARTE 3, em horário parado.** Falta a camada fria e o alerta de disco. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com

@@ -2,6 +2,7 @@ import { getOrCreateConversation } from './conversations.js';
 import { parseMessage } from './whatsappParse.js';
 import { currentNumberSince } from './numberChange.js';
 import { instanceNameFor } from './db.js';
+import { companyLines, pickActive, lineIdOf } from './lines.js';
 
 // CF-A · A4 — Reconciliação por linha (chave `reconcile` por empresa).
 // A cada execução do processador (/api/whatsapp/jobs), para cada empresa com a chave ligada e
@@ -71,7 +72,7 @@ export function rowFromRecord({ companyId, instanceName, rec }) {
 
 // Confere UMA janela de UMA instância. evo(path, {method, body}) → { ok, json }.
 // Devolve { complete, recovered, pages } ou lança.
-export async function reconcileWindow(db, evo, { companyId, instanceName, from, to, deadline }) {
+export async function reconcileWindow(db, evo, { companyId, instanceName, from, to, deadline, ctx = null }) {
   let page = 1, pages = 1, recovered = 0, occupied = 0;
   const convCache = new Map();
   while (page <= pages) {
@@ -102,10 +103,11 @@ export async function reconcileWindow(db, evo, { companyId, instanceName, from, 
       const missing = rows.filter(x => !exists.has(x.message_id));
       for (const row of missing) {
         if (!convCache.has(row.remote_jid)) {
-          const conv = await getOrCreateConversation(companyId, row.remote_jid, db);
+          const conv = await getOrCreateConversation(companyId, row.remote_jid, db, ctx);
           convCache.set(row.remote_jid, conv?.id ?? null);
         }
         row.conversation_id = convCache.get(row.remote_jid);
+        if (ctx) row.line_id = lineIdOf(ctx.line);
       }
       if (missing.length) {
         const { data: ins, error: iErr } = await db.from('whatsapp_messages')
@@ -153,8 +155,12 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
       .eq('company_id', c.id).eq('instance_name', instanceName).maybeSingle();
     // Sem o marcador não dá para saber de onde seguir: pula a linha nesta rodada.
     if (stErr) { out.push({ company: c.id, error: `marcador ilegível: ${stErr.message}` }); continue; }
-    let since;
-    try { since = await currentNumberSince(db, c.id); }
+    let since, ctx;
+    try {
+      const lines = await companyLines(db, c.id);
+      ctx = { lines, line: pickActive(lines) };
+      since = await currentNumberSince(db, c.id, ctx.line);
+    }
     catch (e) { out.push({ company: c.id, error: String(e?.message || e).slice(0, 300) }); continue; }
     let until = st?.reconciled_until ?? null;
     let recovered = 0, occupied = 0, windows = 0, lastError = null;
@@ -162,7 +168,7 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
       const w = nextWindow(until, nowS, since);
       if (!w) break;
       try {
-        const r = await reconcileWindow(db, evo, { companyId: c.id, instanceName, ...w, deadline });
+        const r = await reconcileWindow(db, evo, { companyId: c.id, instanceName, ...w, deadline, ctx });
         recovered += r.recovered; occupied += r.occupied || 0;
         if (!r.complete) break;
         until = w.to; windows++;

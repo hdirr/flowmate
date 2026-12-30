@@ -6,6 +6,7 @@ import { recordNumberConnected } from './numberChange.js';
 import { saveInstance } from './instances.js';
 import { parseMessage } from './whatsappParse.js';
 import { matchEcho } from './outbound.js';
+import { connectLine, pendingCut, lineForSender, lineIdOf, isArchivedLine } from './lines.js';
 import { debug } from './log.js';
 
 // Recebimento de mensagens da Evolution (webhook). Dois caminhos:
@@ -30,7 +31,8 @@ export function retryDelaySeconds(attempts) {
 }
 
 // ─── conexão (igual nos dois caminhos) ───────────────────────────────────────
-export async function applyConnectionUpdate(db, { companyId, instanceName, body }) {
+// at = hora do evento (o reprocessado da caixa de entrada chega tarde).
+export async function applyConnectionUpdate(db, { companyId, instanceName, body, at = null }) {
   const state = body?.data?.state;
   const phone = body?.data?.wuid?.replace('@s.whatsapp.net', '') || null;
   if (!companyId) return;
@@ -40,13 +42,25 @@ export async function applyConnectionUpdate(db, { companyId, instanceName, body 
     status: state === 'open' ? 'connected' : 'disconnected',
     phone,
   });
+  if (state !== 'open' || !phone) return { error };
+  // Número diferente do atual: arquiva a linha dele e abre a do que entrou (vale também para troca
+  // feita fora do botão). Antes de fechar o registro da troca, que diz quando o antigo saiu.
+  try {
+    const cut = await pendingCut(db, companyId);
+    await connectLine(db, { companyId, instanceName, phone, at: cut && !(at && new Date(at) < new Date(cut)) ? cut : at || new Date() });
+  } catch (e) {
+    // A próxima mensagem do número novo tenta de novo (lineForSender). O registro da troca fica aberto:
+    // é ele que diz quando o antigo saiu.
+    console.error('[lines] número conectado não registrado:', e?.message || e);
+    return { error: error || e };
+  }
   // Troca de número pela tela: completa o registro com o número que entrou.
-  if (state === 'open' && phone) await recordNumberConnected(db, { companyId, phone });
+  await recordNumberConnected(db, { companyId, phone });
   return { error };
 }
 
 // ─── LEGADO (sem mudança de lógica; antes ficava dentro de handleWebhook) ─────
-export async function handleIncomingMessageLegacy(db, { companyId, instanceName, msg }) {
+export async function handleIncomingMessageLegacy(db, { companyId, instanceName, msg, sender = null }) {
   const key = msg.key || {};
   const remoteJid = key.remoteJidAlt || key.remoteJid || msg.remoteJid || '';
   if (!remoteJid) return;
@@ -72,17 +86,27 @@ export async function handleIncomingMessageLegacy(db, { companyId, instanceName,
 
   const timestamp = msg.messageTimestamp || Math.floor(Date.now() / 1000);
 
+  // Número que recebeu. Não deu para saber: grava assim mesmo, na linha ativa (o gatilho do banco),
+  // sem mexer no estado e sem repassar.
+  let ctx = null;
+  try {
+    ctx = await lineForSender(db, { companyId, instanceName, sender, timestamp });
+    if (ctx.opened) await recordNumberConnected(db, { companyId, phone: ctx.opened });
+  }
+  catch (e) { console.error('[webhook] linha não identificada:', e?.message || e); }
+  const archived = isArchivedLine(ctx?.line) || !!ctx?.late;   // evento atrasado do número anterior: só guarda
+
   // 1) Cria ou recupera a conversa (default: automation). null = leitura falhou (P1-E0b):
   //    a mensagem é gravada mesmo assim, sem mexer no estado e sem repassar message.received.
   //    Grupos também ganham linha (conversation_id no log), mas a máquina
   //    de estado automático|humano NÃO se aplica a eles.
-  const conversation = await getOrCreateConversation(companyId, remoteJid, db);
+  const conversation = ctx ? await getOrCreateConversation(companyId, remoteJid, db, ctx) : null;
 
   // 2) 1:1 — fromMe com message_id DESCONHECIDO = o dono respondeu pelo celular.
   //    Esse é o caso que fura a feature se for esquecido: a recepcionista responde
   //    pelo WhatsApp do celular (é o que ela sempre fez) e a automação atropela.
   //    Em GRUPOS isso é ignorado (decisão de produto: grupos não pausam).
-  if (!isGroup && fromMe && !alreadyLogged) {
+  if (!isGroup && fromMe && !alreadyLogged && !archived) {
     // CF-A · A6: também é envio do FlowMate se casar com a fila de envio (mesmo message_id, ou
     // eco que chegou antes de o envio ser gravado). Sem fila (chave desligada) não há linhas lá.
     const known = await isKnownOutgoing(messageId, companyId, db)
@@ -101,6 +125,7 @@ export async function handleIncomingMessageLegacy(db, { companyId, instanceName,
     const { error: insErr } = await db.from('whatsapp_messages').insert({
       company_id: companyId,
       conversation_id: conversation?.id ?? null,
+      line_id: lineIdOf(ctx?.line),
       instance_name: instanceName,
       remote_jid: remoteJid,
       participant_jid: participantJid,
@@ -123,8 +148,9 @@ export async function handleIncomingMessageLegacy(db, { companyId, instanceName,
   //    Em grupos não repassamos (o robô só ENVIA para grupos).
   //    ET-3: com a chave labels ligada sai SEMPRE (também em "Atendimento humano"), com labels e
   //    state — quem decide se responde é o n8n.
-  const labelsOn = !isGroup && !fromMe && !alreadyLogged && conversation ? await isFeatureOn(companyId, 'labels', db) : false;
-  if (!isGroup && !fromMe && !alreadyLogged && conversation && (labelsOn || conversation.state === STATE.AUTOMATION)) {
+  const forward = !isGroup && !fromMe && !alreadyLogged && !archived && conversation;
+  const labelsOn = forward ? await isFeatureOn(companyId, 'labels', db) : false;
+  if (forward && (labelsOn || conversation.state === STATE.AUTOMATION)) {
     let extra = {};
     if (labelsOn) {
       let labels = null; // leitura falhou → null (o n8n trata como "não sei")
@@ -136,6 +162,7 @@ export async function handleIncomingMessageLegacy(db, { companyId, instanceName,
       conversation_id: conversation.id,
       contact_id: conversation.contact_id,
       remote_jid: remoteJid,
+      line_id: conversation.line_id ?? null,
       from: remoteJid.replace(/@.*/, ''),
       contact_name: contactName,
       content,
@@ -174,7 +201,7 @@ export function resumedAfter(conversation, timestamp) {
 // Processa UMA mensagem do messages.upsert. Lança erro para nova tentativa (nada se perde: o
 // payload cru está em inbound_events). Ordem e efeitos idempotentes.
 // dispatch é injetável só para teste.
-export async function processIncomingMessage(db, { companyId, instanceName, msg, eventId, dispatch = dispatchWebhook }) {
+export async function processIncomingMessage(db, { companyId, instanceName, msg, sender = null, eventId, dispatch = dispatchWebhook }) {
   const key = msg.key || {};
   const remoteJid = key.remoteJidAlt || key.remoteJid || msg.remoteJid || '';
   if (!remoteJid) return { ignored: 'sem_jid' };
@@ -190,14 +217,19 @@ export async function processIncomingMessage(db, { companyId, instanceName, msg,
     : (msg.pushName || remoteJid.replace(/@.*/, ''));
   const timestamp = msg.messageTimestamp || Math.floor(Date.now() / 1000);
 
+  // Número que recebeu (erro lança: tenta de novo). Arquivado = evento atrasado: só guarda.
+  const ctx = await lineForSender(db, { companyId, instanceName, sender, timestamp });
+  if (ctx.opened) await recordNumberConnected(db, { companyId, phone: ctx.opened });
+  const archived = isArchivedLine(ctx.line) || !!ctx.late;
+
   // 1) Conversa. Sem ela não dá para saber o estado: tenta de novo depois.
-  const conversation = await getOrCreateConversation(companyId, remoteJid, db);
+  const conversation = await getOrCreateConversation(companyId, remoteJid, db, ctx);
   if (!conversation) throw new Error('conversation_unavailable');
 
   // 2) Resposta pelo celular → humano (só 1:1). Repetir é inofensivo (já humano = nada muda).
   //    Reprocessada tarde (ex.: 30 min depois) NÃO desfaz um "devolver para automação" feito
   //    depois da mensagem: só pausa se a mensagem for mais nova que a última troca de estado.
-  if (!isGroup && fromMe) {
+  if (!isGroup && fromMe && !archived) {
     const known = await isFlowmateOutgoing(db, companyId, messageId)
       || !!(await matchEcho(db, { companyId, remoteJid, messageId, content }))?.matched;  // A6
     if (!known && conversation.state !== STATE.HUMAN && !resumedAfter(conversation, timestamp)) {
@@ -213,6 +245,7 @@ export async function processIncomingMessage(db, { companyId, instanceName, msg,
   const { error: insErr } = await db.from('whatsapp_messages').insert({
     company_id: companyId,
     conversation_id: conversation.id,
+    line_id: conversation.line_id ?? null,
     instance_name: instanceName,
     remote_jid: remoteJid,
     participant_jid: participantJid,
@@ -240,8 +273,9 @@ export async function processIncomingMessage(db, { companyId, instanceName, msg,
   //    event_id fixo = id do evento de entrada.
   //    ET-3: com a chave labels ligada sai SEMPRE, com labels e state (leitura das etiquetas
   //    falhou → tenta de novo; o evento fica guardado).
-  const labelsOn = !isGroup && !fromMe ? await isFeatureOn(companyId, 'labels', db) : false;
-  if (!isGroup && !fromMe && (labelsOn || conversation.state === STATE.AUTOMATION)) {
+  const forward = !isGroup && !fromMe && !archived;
+  const labelsOn = forward ? await isFeatureOn(companyId, 'labels', db) : false;
+  if (forward && (labelsOn || conversation.state === STATE.AUTOMATION)) {
     let extra = {};
     if (labelsOn) {
       let labels;
@@ -253,6 +287,7 @@ export async function processIncomingMessage(db, { companyId, instanceName, msg,
       conversation_id: conversation.id,
       contact_id: conversation.contact_id,
       remote_jid: remoteJid,
+      line_id: conversation.line_id ?? null,
       from: remoteJid.replace(/@.*/, ''),
       contact_name: contactName,
       content,
@@ -277,7 +312,8 @@ export function buildInboundRows({ companyId, instanceName, event, body }) {
         event,
         message_id: key.id || msg?.id || null,
         remote_jid: key.remoteJidAlt || key.remoteJid || msg?.remoteJid || null,
-        payload: msg,
+        // sender (número dono da sessão, no topo do evento) vai junto: diz de qual linha é a mensagem
+        payload: msg && typeof msg === 'object' && body?.sender ? { ...msg, _sender: body.sender } : msg,
       };
     });
   }
@@ -341,10 +377,10 @@ export async function processEvent(db, ev, dispatch) {
     let result;
     if (ev.event === 'messages.upsert') {
       result = await processIncomingMessage(db, {
-        companyId: ev.company_id, instanceName: ev.instance_name, msg: ev.payload || {}, eventId: ev.id, dispatch,
+        companyId: ev.company_id, instanceName: ev.instance_name, msg: ev.payload || {}, sender: ev.payload?._sender, eventId: ev.id, dispatch,
       });
     } else if (ev.event === 'connection.update') {
-      const r = await applyConnectionUpdate(db, { companyId: ev.company_id, instanceName: ev.instance_name, body: ev.payload });
+      const r = await applyConnectionUpdate(db, { companyId: ev.company_id, instanceName: ev.instance_name, body: ev.payload, at: ev.received_at });
       if (r?.error) throw new Error(`status da conexão não gravado: ${r.error.message}`);
       result = { ok: true };
     } else {

@@ -4,7 +4,7 @@ import {
   requireLabels, listLabels, getLabel, createLabel, updateLabel, deleteLabel,
   readApplyBody, applyContactLabels, applyConversationLabels,
 } from '../labels.js';
-import { toConversationWithLabels, CONV_COLS } from './conversations.js';
+import { toConversationWithLabels, CONV_COLS, isArchivedConversation, archivedConversation } from './conversations.js';
 
 // Etiquetas na /v1 (PLANO-ETIQUETAS, ET-2). Tudo atrás da chave `labels`: desligada → 404
 // feature_off. A regra está em api/_lib/labels.js (a mesma da tela); aqui só a borda HTTP.
@@ -85,6 +85,7 @@ export const conversationLabelsRoute = wrap(async (req, res, { companyId, params
   const { data: c, error } = await load();
   if (error) throw error;
   if (!c) return notFound();
+  if (await isArchivedConversation(admin, companyId, c)) return archivedConversation(res, c.id);
   const r = await applyConversationLabels(admin, companyId, c, refs, operation, API);
   const { data: after, error: aErr } = await load();
   if (aErr) throw aErr;

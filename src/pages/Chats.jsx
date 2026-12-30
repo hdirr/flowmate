@@ -1,12 +1,13 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/store';
 import { auth } from '../lib/auth';
-import { Send, Search, MessageCircle, Wifi, WifiOff, Loader2, RefreshCw, Paperclip, FileText, X, UserCog, Bot, Users, UsersRound, Plus, Mic, Film, Image as ImageIcon } from 'lucide-react';
+import { Send, Search, MessageCircle, Wifi, WifiOff, Loader2, RefreshCw, Paperclip, FileText, X, UserCog, Bot, Users, UsersRound, Plus, Mic, Film, Archive, Image as ImageIcon } from 'lucide-react';
 import ContactPanel from '../components/ContactPanel';
 import LabelChips, { LabelChip, pickLabels } from '../components/LabelChips';
 import { labelsApi } from '../lib/labels';
+import { chatList } from '../lib/lines';
 import { toWhatsAppNumber, twinJid } from '../../api/_lib/phone.js';
 
 function timeLabel(ts) {
@@ -36,68 +37,66 @@ function samePhone(a, b) {
   return da.endsWith(db) || db.endsWith(da) || da.slice(-8) === db.slice(-8);
 }
 
-function groupByContact(messages, contacts) {
-  // Agrupa por CONTATO (não por JID), usando casamento por sufixo de telefone.
-  // Isso une mensagens enviadas (com 9) e recebidas (sem 9) do mesmo contato,
-  // e só mostra contatos cadastrados no CRM.
-  const withPhone = contacts.filter(c => c.phone);
-  const map = {};
-
-  for (const msg of messages) {
-    const phone = normalizePhone(msg.remote_jid);
-    const contact = withPhone.find(c => samePhone(c.phone, phone));
-    if (!contact) continue;
-
-    const key = contact.id;
-    if (!map[key]) {
-      map[key] = {
-        jid: msg.remote_jid,
-        phone: toWhatsAppNumber(contact.phone),
-        name: contact.name,
-        contact,
-        isGroup: false,
-        messages: [],
-        last: msg,
-      };
+// Conversas do servidor → itens da lista, um por CONTATO do CRM: junta a gêmea (com/sem o 9º dígito).
+// Contato que a pessoa não enxerga (ou que não está no CRM) não aparece.
+function byContact(rows, contacts) {
+  const byId = new Map(contacts.map(c => [c.id, c]));
+  const map = new Map();
+  for (const c of rows) {
+    if (String(c.remote_jid).endsWith('@g.us')) continue;
+    const contact = byId.get(c.contact_id);
+    if (!contact?.phone) continue;
+    const at = Date.parse(c.last_message_at) / 1000;
+    const item = map.get(contact.id);
+    if (!item) {
+      map.set(contact.id, {
+        key: contact.id, jid: c.remote_jid, jids: [c.remote_jid], phone: toWhatsAppNumber(contact.phone),
+        name: contact.name, contact, isGroup: false, last: c.last, lastAt: at,
+      });
+      continue;
     }
-    map[key].messages.push(msg);
-    if (msg.timestamp > map[key].last.timestamp) map[key].last = msg;
+    item.jids.push(c.remote_jid);
+    if (at > item.lastAt) Object.assign(item, { jid: c.remote_jid, last: c.last, lastAt: at });
   }
-  return Object.values(map).sort((a, b) => b.last.timestamp - a.last.timestamp);
+  return [...map.values()].sort((a, b) => b.lastAt - a.lastAt);
 }
 
-// Agrupa mensagens por GRUPO (jid @g.us). Grupos sem mensagem também aparecem
-// (com preview vazio), para você conseguir criá-los e encontrá-los aqui.
-function groupByGroups(messages, groups) {
-  return (groups || [])
-    .map(g => {
-      const msgs = messages.filter(m => m.remote_jid === g.jid);
-      const last = msgs.length ? msgs.reduce((a, b) => (a.timestamp > b.timestamp ? a : b)) : null;
-      return {
-        jid: g.jid,
-        phone: g.jid,
-        name: g.name,
-        contact: null,
-        isGroup: true,
-        group: g,
-        messages: msgs,
-        last,
-      };
-    })
-    .sort((a, b) => {
-      const ta = a.last?.timestamp || 0;
-      const tb = b.last?.timestamp || 0;
-      return tb - ta;
-    });
+// Grupos do número. Sem mensagem também aparecem (com preview vazio), para você conseguir criá-los e
+// encontrá-los aqui.
+function byGroup(rows, groups) {
+  const conv = new Map(rows.map(c => [c.remote_jid, c]));
+  return groups.map(g => {
+    const c = conv.get(g.jid);
+    return {
+      key: g.jid, jid: g.jid, jids: [g.jid], phone: g.jid, name: g.name, contact: null, isGroup: true, group: g,
+      last: c?.last || null, lastAt: c ? Date.parse(c.last_message_at) / 1000 : 0,
+    };
+  }).sort((a, b) => b.lastAt - a.lastAt);
 }
+
+// Todos os JIDs de uma conversa da lista: os que o servidor conhece + o do telefone e a gêmea dele.
+function jidsOf(conv) {
+  if (!conv) return [];
+  if (conv.isGroup) return [conv.jid];
+  const own = `${conv.phone}@s.whatsapp.net`;
+  return [...new Set([conv.jid, ...(conv.jids || []), own, twinJid(own)].filter(Boolean))];
+}
+
+// Mensagens novas → a última de cada conversa da lista.
+function withLast(rows, fresh) {
+  const newest = new Map();
+  for (const m of fresh) if (!newest.has(m.remote_jid) || newest.get(m.remote_jid).timestamp <= m.timestamp) newest.set(m.remote_jid, m);
+  return rows.map(c => {
+    const m = newest.get(c.remote_jid);
+    return m && m.timestamp >= Date.parse(c.last_message_at) / 1000 ? { ...c, last: m, last_message_at: new Date(m.timestamp * 1000).toISOString() } : c;
+  });
+}
+
+const lineLabel = l => `Número anterior · ${l.phone_end ? `final ${l.phone_end}` : 'não identificado'} · até ${new Date(l.ended_at).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })}`;
 
 // Lista unificada (Todas): conversas 1:1 + grupos, ordenada pela última mensagem.
 function mergedConvs(conversations, groupConvs) {
-  return [...conversations, ...groupConvs].sort((a, b) => {
-    const ta = a.last?.timestamp || 0;
-    const tb = b.last?.timestamp || 0;
-    return tb - ta;
-  });
+  return [...conversations, ...groupConvs].sort((a, b) => b.lastAt - a.lastAt);
 }
 
 function GroupAvatar({ name, isGroup, className = '' }) {
@@ -110,29 +109,20 @@ function GroupAvatar({ name, isGroup, className = '' }) {
   );
 }
 
-// O Supabase corta cada consulta em 1000 linhas. A janela de 7 dias passa disso
-// (sync importa ~1250), então busca em páginas (mais novas primeiro, desempate por
-// id pra paginação estável) e devolve em ordem crescente. Sem isso as mensagens
-// mais NOVAS ficavam de fora.
-const WINDOW_PAGE = 1000;
-const WINDOW_MAX = 20000;
-async function fetchWindowMessages(instName) {
-  const since = Math.floor(Date.now() / 1000) - 7 * 86400;
-  const all = [];
-  for (let from = 0; from < WINDOW_MAX; from += WINDOW_PAGE) {
-    const { data, error } = await supabase
-      .from('whatsapp_messages')
-      .select('*')
-      .eq('instance_name', instName)
-      .gte('timestamp', since)
-      .order('timestamp', { ascending: false })
-      .order('id', { ascending: false })
-      .range(from, from + WINDOW_PAGE - 1);
-    if (error) { console.error('[chats] falha ao carregar mensagens:', error); break; }
-    all.push(...(data || []));
-    if (!data || data.length < WINDOW_PAGE) break;
-  }
-  return all.reverse();
+// Mensagens guardadas da conversa aberta (o FlowMate guarda ~7 dias). As mais antigas vêm da Evolution
+// ao rolar para cima.
+const OPEN_LIMIT = 200;
+async function fetchOpenMessages(lineId, jids) {
+  const { data, error } = await supabase
+    .from('whatsapp_messages')
+    .select('*')
+    .eq('line_id', lineId)
+    .in('remote_jid', jids)
+    .order('timestamp', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(OPEN_LIMIT);
+  if (error) throw new Error(error.message);
+  return (data || []).reverse();
 }
 
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'];
@@ -226,11 +216,14 @@ export default function Chats() {
   const autoSyncedRef = useRef(false);
   const [instance, setInstance] = useState(null);
   const [loadingInstance, setLoadingInstance] = useState(true);
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState([]);   // só as da conversa aberta
   const [contacts, setContacts] = useState([]);
-  const [groups, setGroups] = useState([]);
-  const [conversations, setConversations] = useState([]);
-  const [groupConvs, setGroupConvs] = useState([]);
+  const [list, setList] = useState(null);         // resposta do servidor para o número escolhido
+  const [listError, setListError] = useState(false);
+  const [viewLine, setViewLine] = useState('');   // '' = número atual; id = número anterior (só admin)
+  const conversations = useMemo(() => byContact(list?.conversations || [], contacts), [list, contacts]);
+  const groupConvs = useMemo(() => byGroup(list?.conversations || [], list?.groups || []), [list]);
+  const archived = !!viewLine;                    // número anterior: só leitura
   const [filter, setFilter] = useState('all'); // all | chats | groups
   const [selected, setSelected] = useState(null);
   const [text, setText] = useState('');
@@ -260,10 +253,16 @@ export default function Chats() {
   const atBottomRef = useRef(true);          // a pessoa está no fim da conversa aberta?
   const lastSeenAtRef = useRef(null);        // created_at mais novo já carregado (cursor do polling)
   const contactsRef = useRef([]);
-  const groupsRef = useRef([]);
+  const listRef = useRef(null);
+  const listOkRef = useRef(true);
+  const lastListAtRef = useRef(0);
+  const viewLineRef = useRef('');
+  const archivedLinesRef = useRef([]);       // opções do seletor enquanto a outra lista carrega
+  const lineIdRef = useRef(undefined);       // número cujos dados estão na tela (undefined = nenhum ainda)
+  const seenRef = useRef(new Set());         // ids já recebidos pelo polling
   const selectedRef = useRef(null);
   const messagesBoxRef = useRef(null);
-  const loadMessagesRef = useRef(null);
+  const loadAllRef = useRef(null);
   const lastNewAtRef = useRef(Date.now());   // última vez que chegou msg via polling
   const lastSyncRef = useRef(0);             // sela o ritmo do sync de auto-recuperação
   const [historyByJid, setHistoryByJid] = useState({}); // histórico antigo (Evolution), não persistido
@@ -276,7 +275,8 @@ export default function Chats() {
   // Mantém refs sincronizados pro polling ler valores atuais sem recriar o intervalo
   useEffect(() => { messagesRef.current = messages; }, [messages]);
   useEffect(() => { contactsRef.current = contacts; }, [contacts]);
-  useEffect(() => { groupsRef.current = groups; }, [groups]);
+  useEffect(() => { listRef.current = list; }, [list]);
+  useEffect(() => { listOkRef.current = !listError; }, [listError]);
   useEffect(() => { historyByJidRef.current = historyByJid; }, [historyByJid]);
   useEffect(() => { selectedRef.current = selected; }, [selected]);
 
@@ -305,36 +305,77 @@ export default function Chats() {
     setLoadingInstance(false);
   }, []);
 
-  const loadMessages = useCallback(async () => {
-    const companyId = auth.currentCompanyId();
-    const instName = instance?.instance_name || instance?.instanceName || (companyId ? `flowmate-${companyId}` : null);
-    if (!instName) return;
-    const [msgs, crm, { data: grps }] = await Promise.all([
-      // Só os últimos 7 dias no Supabase. Histórico mais antigo vem da Evolution
-      // sob demanda (infinite scroll) via /api/whatsapp/history — não persiste.
-      fetchWindowMessages(instName),
-      db.contacts.list(),
-      supabase.from('whatsapp_groups').select('*').eq('instance_name', instName).order('updated_at', { ascending: false }),
-    ]);
-    const allMsgs = msgs || [];
-    const allContacts = crm || [];
-    const allGroups = grps || [];
-    lastSeenAtRef.current = allMsgs.reduce((m, x) => (x.created_at > m ? x.created_at : m), '') || null;
-    setMessages(allMsgs);
-    setContacts(allContacts);
-    setGroups(allGroups);
-    setConversations(groupByContact(allMsgs, allContacts));
-    setGroupConvs(groupByGroups(allMsgs, allGroups));
-
-    // Instância conectada e nenhuma mensagem no banco → importa o histórico
-    // automaticamente uma vez (em vez de obrigar o usuário a achar o botão).
-    if (instance?.status === 'connected' && !allMsgs.length && !autoSyncedRef.current) {
-      autoSyncedRef.current = true;
-      syncMessages();
+  // Lista do número escolhido, pelo servidor. A resposta de uma escolha que já mudou é descartada.
+  const loadList = useCallback(async () => {
+    const asked = viewLineRef.current;
+    lastListAtRef.current = Date.now();
+    try {
+      const data = await chatList(asked);
+      if (viewLineRef.current !== asked) return null;
+      // Outro número (escolhido no filtro, ou trocado com a tela aberta): recomeça do zero.
+      if (lineIdRef.current !== data.line_id) {
+        const swapped = lineIdRef.current !== undefined;
+        lineIdRef.current = data.line_id;
+        lastSeenAtRef.current = data.as_of;
+        seenRef.current = new Set();
+        lastNewAtRef.current = Date.now();
+        if (swapped) { setSelected(null); setMessages([]); setHistoryByJid({}); }
+      }
+      archivedLinesRef.current = data.lines.archived;
+      setList(data);
+      setListError(false);
+      return data;
+    } catch (e) {
+      console.error('[chats] falha ao carregar a lista:', e.message);
+      if (viewLineRef.current === asked) setListError(true);
+      return null;
     }
-  }, [instance]);
+  }, []);
 
-  useEffect(() => { loadMessagesRef.current = loadMessages; }, [loadMessages]);
+  const loadOpen = useCallback(async () => {
+    const sel = selectedRef.current, lineId = lineIdRef.current;
+    if (!sel || !lineId) return;
+    try {
+      const rows = await fetchOpenMessages(lineId, jidsOf(sel));
+      if (selectedRef.current?.key !== sel.key || lineIdRef.current !== lineId) return; // já trocou de conversa
+      // O polling pode ter mostrado uma mensagem mais nova que esta leitura: junta, não troca.
+      const have = new Set(rows.map(m => m.id));
+      const join = prev => [...rows, ...prev.filter(m => !have.has(m.id))];
+      messagesRef.current = join(messagesRef.current);
+      setMessages(join);
+      // Nada guardado (ex.: veio do CRM via ?phone=) → histórico direto da Evolution, senão ficaria em
+      // branco até existir mensagem nova.
+      if (!messagesRef.current.length && !historyByJidRef.current[sel.jid]) loadOlder(sel.jid);
+    } catch (e) { console.error('[chats] falha ao carregar mensagens:', e.message); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    const [crm, data] = await Promise.all([db.contacts.list(), loadList(), loadOpen()]);
+    setContacts(crm || []);
+    return data;
+  }, [loadList, loadOpen]);
+  useEffect(() => { loadAllRef.current = loadAll; }, [loadAll]);
+
+  useEffect(() => {
+    if (!instance) return;
+    loadAll().then(data => {
+      // Conectada e nenhuma mensagem no banco → importa o histórico automaticamente uma vez (em vez
+      // de obrigar o usuário a achar o botão).
+      if (data?.empty && !data.archived && !autoSyncedRef.current) {
+        autoSyncedRef.current = true;
+        syncMessages(false);   // sem clique: sem aviso na tela
+      }
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance, viewLine, loadAll]);
+
+  function chooseLine(id) {
+    if (id === viewLine) return;
+    viewLineRef.current = id;
+    lineIdRef.current = undefined;
+    setViewLine(id); setList(null); setListError(false); setSelected(null); setMessages([]); setHistoryByJid({}); setLabelFilter('');
+  }
 
   // ─── Estado da conversa (automação | humano) — só vale em 1:1 ───
   const loadConvState = useCallback(async (phone) => {
@@ -366,12 +407,11 @@ export default function Chats() {
   }, [loadLabels]);
 
   useEffect(() => { loadInstance(); }, [loadInstance]);
-  useEffect(() => { loadMessages(); }, [loadMessages]);
 
   // Abre a conversa automaticamente quando chega via ?phone= (Contatos/Pipeline)
   useEffect(() => {
     const phoneParam = searchParams.get('phone');
-    if (!phoneParam || !instance) return;
+    if (!phoneParam || !instance || !list || viewLine) return;
     if (autoSelectedRef.current === phoneParam) return; // já tratou esse phone
 
     // 1) Tenta achar conversa existente
@@ -388,43 +428,38 @@ export default function Chats() {
       autoSelectedRef.current = phoneParam;
       const waNumber = toWhatsAppNumber(contact.phone);
       setSelected({
+        key: contact.id,
         jid: `${waNumber}@s.whatsapp.net`,
         phone: waNumber,
         name: contact.name,
         contact,
         isGroup: false,
-        messages: [],
         last: null,
       });
     }
-  }, [searchParams, instance, conversations, contacts]);
+  }, [searchParams, instance, list, viewLine, conversations, contacts]);
 
-  // Conversa aberta sem mensagens na janela (ex.: veio do CRM via ?phone=) →
-  // popula o histórico direto da Evolution ao abrir. Senão ficaria em branco
-  // até existir mensagem nova.
+  // Abrir uma conversa carrega só as mensagens dela.
   useEffect(() => {
-    const jid = selected?.jid;
-    if (!jid) return;
-    const sel = selected;
-    const hasDbMsg = messagesRef.current.some(m =>
-      m.remote_jid === jid || (!sel.isGroup && samePhone(normalizePhone(m.remote_jid), sel.phone))
-    );
-    if (!hasDbMsg && !(historyByJidRef.current[jid]?.messages?.length)) {
-      loadOlder(jid);
-    }
+    messagesRef.current = [];
+    setMessages([]);
+    selectedRef.current = selected;
+    loadOpen();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected?.jid]);
+  }, [selected?.key]);
 
-  // Polling incremental — busca só mensagens novas (id maior que o último já
-  // visto), pausa quando a aba não está visível, e faz refresh imediato ao
-  // voltar o foco.
+  // Polling incremental — busca só mensagens novas do número atual, pausa quando a aba não está
+  // visível, e faz refresh imediato ao voltar o foco. Número anterior não recebe nada: não consulta.
   useEffect(() => {
-    const companyId = auth.currentCompanyId();
-    const instName = instance?.instance_name || instance?.instanceName || (companyId ? `flowmate-${companyId}` : null);
-    if (!instName) return;
+    if (!instance || viewLine) return;
 
     async function pollNew() {
       if (document.hidden) return;
+      // A lista inteira de novo a cada minuto: pega troca de número e o que mudou em outro lugar.
+      // Se a última falhou, em 10 s.
+      if (Date.now() - lastListAtRef.current > (listOkRef.current ? 60_000 : 10_000)) loadList();
+      const lineId = lineIdRef.current;
+      if (!lineId) return;
       // Cursor = hora de GRAVAÇÃO (o id é UUID, não serve de ordem; o relógio do WhatsApp repete
       // no mesmo segundo). Logo depois de chegar algo, volta 10 s: duas gravações simultâneas
       // podem aparecer fora de ordem. As repetidas saem no filtro por id.
@@ -436,26 +471,32 @@ export default function Chats() {
       let query = supabase
         .from('whatsapp_messages')
         .select('*')
-        .eq('instance_name', instName)
-        // só para usar o índice (instância + data); mais atrasada que isso entra ao reabrir a tela
+        .eq('line_id', lineId)
+        // só para usar o índice (linha + data); mais atrasada que isso entra ao reabrir a tela
         .gte('timestamp', Math.floor(Date.now() / 1000) - 3 * 86400)
         .order('created_at', { ascending: true });
       if (after) query = query.gt('created_at', after);
       const { data, error } = await query;
       // Falha de leitura não é silêncio: não conta para a importação automática.
       if (error) { console.error('[chats] falha ao buscar novidades:', error.message || error); return; }
-      const known = new Set(messagesRef.current.map(m => m.id));
-      const fresh = (data || []).filter(m => !known.has(m.id));
+      if (lineIdRef.current !== lineId) return;
+      const fresh = (data || []).filter(m => !seenRef.current.has(m.id));
       if (fresh.length) {
+        for (const m of fresh) seenRef.current.add(m.id);
         lastNewAtRef.current = Date.now();
         lastSeenAtRef.current = fresh.reduce((m, x) => (x.created_at > m ? x.created_at : m), lastSeenAtRef.current || '');
-        setMessages(prev => {
-          const seen = new Set(prev.map(m => m.id));
-          const merged = [...prev, ...fresh.filter(m => !seen.has(m.id))];
-          setConversations(groupByContact(merged, contactsRef.current));
-          setGroupConvs(groupByGroups(merged, groupsRef.current));
-          return merged;
+        const open = new Set(jidsOf(selectedRef.current));
+        const mine = fresh.filter(m => open.has(m.remote_jid));
+        if (mine.length) setMessages(prev => {
+          const have = new Set(prev.map(m => m.id));
+          return [...prev, ...mine.filter(m => !have.has(m.id))];
         });
+        // Conversa que já está na lista: atualiza aqui mesmo. Nova, de um contato do CRM: pede a lista.
+        const known = new Set((listRef.current?.conversations || []).map(c => c.remote_jid));
+        setList(prev => prev && { ...prev, conversations: withLast(prev.conversations, fresh) });
+        if (fresh.some(m => !known.has(m.remote_jid) && (m.remote_jid.endsWith('@g.us')
+          ? listRef.current?.groups.some(g => g.jid === m.remote_jid)
+          : contactsRef.current.some(c => c.phone && samePhone(c.phone, normalizePhone(m.remote_jid)))))) loadList();
       } else if (Date.now() - lastNewAtRef.current > 5 * 60 * 1000 && Date.now() - lastSyncRef.current > 10 * 60 * 1000) {
         // Auto-recuperação: webhook pode ter parado (mensagens chegam no celular
         // mas não no app). Se ficou mudo 5min, roda um sync silencioso que
@@ -472,17 +513,16 @@ export default function Chats() {
       clearInterval(interval);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [instance]);
+  }, [instance, viewLine, loadList]);
 
   // Ao abrir a conversa, vai para o fim. Depois, só com mensagem nova DELA e se a pessoa já estava no
   // fim (ou se foi a própria empresa que enviou): quem está lendo o histórico não sai do lugar.
   useEffect(() => {
     if (!selected) return;
-    const last = messages.reduce((l, m) => ((m.remote_jid === selected.jid || (!selected.isGroup && samePhone(normalizePhone(m.remote_jid), selected.phone)))
-      && (!l || m.timestamp >= l.timestamp) ? m : l), null);
-    const opened = scrolledForRef.current.jid !== selected.jid;
+    const last = messages.reduce((l, m) => (!l || m.timestamp >= l.timestamp ? m : l), null);
+    const opened = scrolledForRef.current.jid !== selected.key;
     const isNew = last && last.id !== scrolledForRef.current.lastId;
-    scrolledForRef.current = { jid: selected.jid, lastId: last?.id ?? null };
+    scrolledForRef.current = { jid: selected.key, lastId: last?.id ?? null };
     if (opened) atBottomRef.current = true;
     if (opened || (isNew && (atBottomRef.current || last.from_me))) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selected, messages]);
@@ -492,11 +532,11 @@ export default function Chats() {
   useEffect(() => {
     // Zera ao trocar de conversa: se a 1ª leitura falhar, não sobra o badge do contato anterior.
     setConvState(null);
-    if (!selected?.phone || selected?.isGroup) return;
+    if (!selected?.phone || selected?.isGroup || archived) return;
     loadConvState(selected.phone);
     const t = setInterval(() => { if (!document.hidden) loadConvState(selected.phone); }, 10000);
     return () => clearInterval(t);
-  }, [selected?.phone, selected?.isGroup, loadConvState]);
+  }, [selected?.phone, selected?.isGroup, archived, loadConvState]);
 
   // CF-A · A6: envios da fila ainda não entregues (pendente / falhou) da conversa aberta, nas
   // últimas 24 h. Leitura pela RLS (só a própria empresa). O envio pela tela grava o JID do
@@ -504,7 +544,7 @@ export default function Chats() {
   const [outboxIssues, setOutboxIssues] = useState([]);
   useEffect(() => {
     setOutboxIssues([]);
-    if (!selected?.jid) return;
+    if (!selected?.jid || archived) return;
     const jids = [...new Set([selected.jid, !selected.isGroup && selected.phone ? `${selected.phone}@s.whatsapp.net` : null].filter(Boolean))];
     let alive = true;
     async function loadOutbox() {
@@ -518,27 +558,33 @@ export default function Chats() {
     loadOutbox();
     const t = setInterval(() => { if (!document.hidden) loadOutbox(); }, 10000);
     return () => { alive = false; clearInterval(t); };
-  }, [selected?.jid, selected?.phone, selected?.isGroup]);
+  }, [selected?.jid, selected?.phone, selected?.isGroup, archived]);
 
-  async function syncMessages() {
+  async function syncMessages(warn = true) {
     setSyncing(true);
-    try { await runSyncCore(); } finally { setSyncing(false); }
+    try {
+      const error = await runSyncCore();
+      if (error && warn) alert(error);
+    } finally { setSyncing(false); }
   }
 
   async function runSyncCore() {
     const session = await supabase.auth.getSession();
     const token = session.data.session?.access_token;
-    await fetch('/api/whatsapp/sync', {
+    const res = await fetch('/api/whatsapp/sync', {
       method: 'POST',
       headers: { 'Authorization': `Bearer ${token}` },
     });
     lastNewAtRef.current = Date.now();
-    await loadMessagesRef.current();
+    await loadAllRef.current();
+    if (res.ok) return null;
+    const body = await res.json().catch(() => ({}));
+    return body.message || 'Não foi possível importar as conversas agora. Tente de novo em alguns minutos.';
   }
 
   // Busca mensagens ANTIGAS na Evolution (arquivo completo) com paginação e
   // guarda em memória — nunca persiste no Supabase. Usado pelo infinite scroll.
-  const loadOlder = useCallback(async (jid) => {
+  const loadOlder = useCallback(async (jid, tries = 0) => {
     const sel = selectedRef.current;
     if (!sel || sel.jid !== jid || loadingOlderRef.current) return;
     const meta = historyByJidRef.current[jid];
@@ -547,17 +593,19 @@ export default function Chats() {
     // Menor timestamp exibido hoje (janela + já carregado) → só busca mais antigas
     const displayed = [
       ...(meta?.messages || []),
-      ...messagesRef.current.filter(m =>
-        m.remote_jid === jid || (!sel.isGroup && samePhone(normalizePhone(m.remote_jid), sel.phone))
-      ),
+      ...messagesRef.current,
     ];
     const beforeTs = displayed.length
       ? displayed.reduce((min, m) => Math.min(min, m.timestamp), Infinity)
       : undefined;
+    // Continua de onde a última página parou, mesmo que ela não tivesse nada para exibir.
+    const from = meta?.before ? Math.min(meta.before, beforeTs ?? Infinity) : beforeTs;
 
     loadingOlderRef.current = true;
     setLoadingOlder(true);
+    const lineId = lineIdRef.current;
     const prevHeight = messagesBoxRef.current?.scrollHeight || 0;
+    let again = false;
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token;
@@ -566,28 +614,34 @@ export default function Chats() {
         headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({
           jid,
-          page: meta?.nextPage || 1,
           limit: 30,
-          ...(beforeTs !== undefined ? { beforeTs } : {}),
+          ...(from !== undefined ? { beforeTs: from } : {}),
+          ...(viewLineRef.current ? { line_id: viewLineRef.current } : {}),
         }),
       });
       if (res.ok) {
         const data = await res.json();
-        const incoming = data.messages || [];
-        setHistoryByJid(prev => ({
-          ...prev,
-          [jid]: {
-            messages: [...(meta?.messages || []), ...incoming],
-            nextPage: data.nextPage || 1,
-            done: incoming.length === 0 || (data.pages && (data.nextPage || 1) > data.pages),
-          },
-        }));
+        // A borda da página pode repetir o que já está na tela (mesmo segundo).
+        const shown = new Set(displayed.map(m => m.message_id).filter(Boolean));
+        const incoming = (data.messages || []).filter(m => !shown.has(m.message_id));
+        if (lineIdRef.current !== lineId) return; // trocou de número enquanto buscava
+        const next = {
+          messages: [...(meta?.messages || []), ...incoming],
+          before: data.before ?? null,
+          // A busca já é "antes da mais antiga na tela": uma página só = acabou.
+          done: data.pages != null ? data.pages <= 1 : incoming.length === 0,
+        };
+        historyByJidRef.current = { ...historyByJidRef.current, [jid]: next };
+        setHistoryByJid(prev => ({ ...prev, [jid]: next }));
+        // Página sem nada para exibir não mexe na tela, e a rolagem não dispararia de novo.
+        again = !incoming.length && !next.done && !!next.before && tries < 4;
         if (incoming.length) pendingScrollFixRef.current = prevHeight;
       }
     } finally {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
+    if (again) await loadOlder(jid, tries + 1);
   }, []);
 
   async function send() {
@@ -608,7 +662,7 @@ export default function Chats() {
     });
     setText('');
     setSending(false);
-    await loadMessages();
+    await loadAll();
     if (!selected.isGroup) await loadConvState(selected.phone);
     if (labels) loadLabels(); // enviar pela tela marca Atendimento humano
   }
@@ -709,7 +763,7 @@ export default function Chats() {
       } else {
         setText('');
       }
-      await loadMessages();
+      await loadAll();
     } finally {
       setUploading(false);
     }
@@ -739,16 +793,16 @@ export default function Chats() {
       setShowCreateGroup(false);
       setGroupName(''); setGroupDesc(''); setGroupSearch(''); setSelectedIds(new Set()); setGroupError('');
       setFilter('groups');
-      await loadMessages(); // recarrega contatos/grupos/mensagens
+      await loadAll(); // recarrega contatos/grupos/mensagens
       if (data.group) {
         setSelected({
+          key: data.group.jid,
           jid: data.group.jid,
           phone: data.group.jid,
           name: data.group.name || groupName,
           contact: null,
           isGroup: true,
           group: data.group,
-          messages: [],
           last: null,
         });
       }
@@ -759,10 +813,13 @@ export default function Chats() {
 
   const currentMessages = selected
     ? [
-        ...(historyByJid[selected.jid]?.messages || []),
-        ...messages.filter(m => m.remote_jid === selected.jid || (!selected.isGroup && samePhone(normalizePhone(m.remote_jid), selected.phone))),
-      ].sort((a, b) => (a.timestamp - b.timestamp) || ((a.id || 0) - (b.id || 0)))
+        ...(historyByJid[selected.jid]?.messages || []).filter(h => !messages.some(m => m.message_id === h.message_id)),
+        ...messages,
+      ].sort((a, b) => a.timestamp - b.timestamp)
     : [];
+
+  // Etiquetas são das conversas do número atual: no anterior não aparecem.
+  const showLabels = !!labels && !archived;
 
   const baseList = filter === 'chats'
     ? conversations
@@ -773,7 +830,7 @@ export default function Chats() {
   const filteredConversations = baseList.filter(c =>
     (c.name.toLowerCase().includes(search.toLowerCase()) ||
     String(c.phone || '').includes(search))
-    && (!labels || !labelFilter || listLabelIds(c).has(labelFilter))
+    && (!showLabels || !labelFilter || listLabelIds(c).has(labelFilter))
   );
 
   const modalContacts = contacts.filter(c =>
@@ -808,22 +865,33 @@ export default function Chats() {
           <div className="flex items-center justify-between mb-2">
             <h2 className="font-bold text-gray-800">Chats</h2>
             <div className="flex items-center gap-2">
-              {canSend && (
+              {canSend && !archived && (
                 <button onClick={() => setShowCreateGroup(true)} title="Criar grupo"
                   className="text-gray-400 hover:text-blue-500 disabled:opacity-40 p-0.5">
                   <UsersRound className="w-4 h-4" />
                 </button>
               )}
-              <button onClick={syncMessages} disabled={syncing} title="Importar conversas do WhatsApp"
-                className="text-gray-400 hover:text-blue-500 disabled:opacity-40">
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-blue-400' : ''}`} />
-              </button>
+              {!archived && (
+                <button onClick={() => syncMessages()} disabled={syncing} title="Importar conversas do WhatsApp"
+                  className="text-gray-400 hover:text-blue-500 disabled:opacity-40">
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin text-blue-400' : ''}`} />
+                </button>
+              )}
               <div className="flex items-center gap-1 text-xs text-green-500 font-medium">
                 <Wifi className="w-3.5 h-3.5" />
                 {instance.phone || 'Conectado'}
               </div>
             </div>
           </div>
+
+          {/* Número: só aparece para o admin de empresa que já trocou de número */}
+          {(archived || list?.lines?.archived?.length > 0) && (
+            <select value={viewLine} onChange={e => chooseLine(e.target.value)} title="Escolher o número"
+              className={`w-full mb-2 border rounded-lg px-2 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-blue-400 ${archived ? 'bg-amber-50 border-amber-200 text-amber-800' : 'bg-gray-50 border-gray-100 text-gray-600'}`}>
+              <option value="">Número atual</option>
+              {(list?.lines?.archived || archivedLinesRef.current).map(l => <option key={l.id} value={l.id}>{lineLabel(l)}</option>)}
+            </select>
+          )}
 
           {/* Filtro: Todas | Conversas | Grupos */}
           <div className="flex bg-gray-100 rounded-lg p-0.5 mb-2">
@@ -839,7 +907,7 @@ export default function Chats() {
             ))}
           </div>
 
-          {labels && labels.length > 0 && (
+          {showLabels && labels.length > 0 && (
             <select value={labelFilter} onChange={e => setLabelFilter(e.target.value)}
               title="Filtrar por etiqueta"
               className="w-full mb-2 bg-gray-50 border border-gray-100 rounded-lg px-2 py-1.5 text-xs text-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-400">
@@ -860,10 +928,19 @@ export default function Chats() {
         </div>
 
         <div className="flex-1 overflow-y-auto">
-          {filteredConversations.length === 0 ? (
+          {!list ? (
+            <div className="text-center py-16 text-gray-400 text-sm px-4">
+              {listError
+                ? <><p className="font-medium">Não foi possível carregar as conversas</p>
+                    <button onClick={() => loadAll()} className="mt-3 text-xs text-blue-500">Tentar de novo</button></>
+                : <Loader2 className="w-6 h-6 mx-auto animate-spin" />}
+            </div>
+          ) : filteredConversations.length === 0 ? (
             <div className="text-center py-16 text-gray-400 text-sm px-4">
               <MessageCircle className="w-8 h-8 mx-auto mb-2 opacity-30" />
-              {filter === 'groups' ? (
+              {archived ? (
+                <p className="font-medium">Nada neste número</p>
+              ) : filter === 'groups' ? (
                 <>
                   <p className="font-medium">Nenhum grupo ainda</p>
                   <p className="text-xs mt-1 text-gray-300">Crie um grupo com os contatos do CRM</p>
@@ -877,7 +954,7 @@ export default function Chats() {
                 <>
                   <p className="font-medium">Nenhuma conversa ainda</p>
                   <p className="text-xs mt-1 text-gray-300">Só aparecem contatos cadastrados no CRM</p>
-                  <button onClick={syncMessages} disabled={syncing} className="mt-3 flex items-center gap-1 text-xs text-blue-500 mx-auto disabled:opacity-40">
+                  <button onClick={() => syncMessages()} disabled={syncing} className="mt-3 flex items-center gap-1 text-xs text-blue-500 mx-auto disabled:opacity-40">
                     <RefreshCw className={`w-3 h-3 ${syncing ? 'animate-spin' : ''}`} />
                     {syncing ? 'Importando...' : 'Importar conversas'}
                   </button>
@@ -886,14 +963,14 @@ export default function Chats() {
             </div>
           ) : (
             filteredConversations.map(conv => (
-              <button key={conv.jid} onClick={() => setSelected(conv)}
+              <button key={conv.key} onClick={() => setSelected(conv)}
                 className={`w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 transition-colors border-b border-gray-50 text-left
-                  ${selected?.jid === conv.jid ? 'bg-blue-50 border-l-2 border-l-blue-500' : ''}`}>
+                  ${selected?.key === conv.key ? 'bg-blue-50 border-l-2 border-l-blue-500' : ''}`}>
                 <GroupAvatar name={conv.name} isGroup={conv.isGroup} />
                 <div className="flex-1 min-w-0">
                   <div className="flex justify-between items-baseline">
                     <p className="font-semibold text-sm text-gray-800 truncate">{conv.name}</p>
-                    {conv.last && <span className="text-xs text-gray-400 shrink-0 ml-1">{timeLabel(conv.last.timestamp)}</span>}
+                    {conv.lastAt > 0 && <span className="text-xs text-gray-400 shrink-0 ml-1">{timeLabel(conv.lastAt)}</span>}
                   </div>
                   <p className="text-xs text-gray-400 truncate mt-0.5">
                     {conv.last
@@ -902,9 +979,9 @@ export default function Chats() {
                           : conv.isGroup && conv.last.contact_name
                             ? `${conv.last.contact_name}: ${conv.last.content}`
                             : conv.last.content)
-                      : 'Sem mensagens ainda'}
+                      : conv.lastAt > 0 ? 'Abra para ver o histórico' : 'Sem mensagens ainda'}
                   </p>
-                  {labels && (() => {
+                  {showLabels && (() => {
                     const ls = pickLabels(labels, [...listLabelIds(conv)]);
                     return ls.length > 0 && (
                       <div className="flex flex-wrap gap-1 mt-1">
@@ -942,7 +1019,12 @@ export default function Chats() {
 
             {/* Etiquetas ligadas: os chips da conversa entram no lugar do selo de estado
                 (Atendimento humano/IA são etiquetas). "Devolver" continua enquanto humano. */}
-            {labels ? (
+            {archived ? (
+              <span title="Conversa de um número anterior: só leitura"
+                className="shrink-0 flex items-center gap-1 text-xs font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                <Archive className="w-3.5 h-3.5" /> <span className="hidden sm:inline">número anterior</span>
+              </span>
+            ) : labels ? (
               <div className="shrink-0 flex items-center gap-2 max-w-[55%]">
                 {selected.isGroup && (
                   <span title="Grupo — a pausa de automação não se aplica"
@@ -1047,7 +1129,13 @@ export default function Chats() {
             </div>
           )}
 
-          {canSend && (
+          {archived && (
+            <p className="bg-white border-t border-gray-100 p-3 text-center text-xs text-gray-400">
+              Conversa do número anterior: só leitura. Para falar com este contato, volte para “Número atual”.
+            </p>
+          )}
+
+          {canSend && !archived && (
             <div className="bg-white border-t border-gray-100 p-3 flex gap-2 items-center">
               <input
                 ref={fileInputRef}
@@ -1090,7 +1178,7 @@ export default function Chats() {
           onClose={() => setEditContact(null)}
           onSave={async () => {
             setEditContact(null);
-            await loadMessages(); // recarrega contatos → nome atualizado na conversa
+            await loadAll(); // recarrega contatos → nome atualizado na conversa
           }}
         />
       )}

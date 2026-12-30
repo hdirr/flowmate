@@ -4,6 +4,7 @@ import { UserPlus, MessageCircle, Sparkles, X, ChevronDown, Check } from 'lucide
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/store';
 import { auth } from '../lib/auth';
+import { currentLineId } from '../lib/lines';
 
 // Mesma forma canônica do sino: só dígitos, últimos 11 (DDD+número), ignora o 55.
 function phoneKey(p) {
@@ -41,9 +42,13 @@ export default function NewArrivals() {
   const rootRef = useRef(null);
 
   const load = useCallback(async () => {
+    let lineId;
+    try { lineId = await currentLineId(); } catch { return; }   // sem saber o número, mantém o que já mostra
+    if (!lineId) { setLoaded(true); return; }
     const [{ data: msgs }, contacts, ignored, pipes] = await Promise.all([
       supabase.from('whatsapp_messages')
         .select('*')
+        .eq('line_id', lineId)   // só o número atual
         .eq('from_me', false)
         .order('timestamp', { ascending: false })
         .limit(80),

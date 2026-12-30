@@ -4,6 +4,7 @@ import { setConversationState, resumeAutomation, findTwinConversation, STATE } f
 import { V1Error, isUuid } from './v1/http.js';
 import { DEFAULT_LABEL_COLOR, LABEL_COLORS, paletteColor } from './labelColors.js';
 import { labelSlug } from './labelName.js';
+import { onLine } from './lines.js';
 
 // Etiquetas (PLANO-ETIQUETAS, ET-2) — regra única para a /v1 e para a tela.
 //
@@ -159,12 +160,13 @@ export function stateFromLabels(rawLabels, fallback) {
 
 // Mapa da tela (lista do Chats e de Contatos): quais etiquetas cada contato e cada conversa
 // (por remote_jid) têm. Só ids; os nomes/cores vêm da lista de etiquetas.
-export async function labelMap(admin, companyId) {
+// Só as conversas do número atual (line).
+export async function labelMap(admin, companyId, line) {
   const [cl, vl] = await Promise.all([
     fetchAll(() => admin.from('contact_labels').select('contact_id, label_id')
       .eq('company_id', companyId).order('contact_id').order('label_id')),
-    fetchAll(() => admin.from('conversation_labels').select('conversation_id, label_id, conversation:conversations(remote_jid)')
-      .eq('company_id', companyId).order('conversation_id').order('label_id')),
+    fetchAll(() => onLine(admin.from('conversation_labels').select('conversation_id, label_id, conversation:conversations!inner(remote_jid, line_id)')
+      .eq('company_id', companyId), line, 'conversation.line_id').order('conversation_id').order('label_id')),
   ]);
   const contacts = {};
   for (const r of cl) (contacts[r.contact_id] ||= []).push(r.label_id);
@@ -448,7 +450,7 @@ export async function applyConversationLabels(admin, companyId, conv, refs, oper
       await resumeAutomation(conv, companyId, null, ctx.source, admin, { quietLabelsFor: conv.id });
     } else {
       if (conv.state !== STATE.HUMAN) await setConversationState(conv.id, STATE.HUMAN, ctx.userId || null, ctx.source, admin, { quietLabels: true });
-      const { twin, error } = await findTwinConversation(companyId, conv.remote_jid, admin);
+      const { twin, error } = await findTwinConversation(companyId, conv.remote_jid, admin, conv.line_id);
       if (error) console.error('[labels] gêmea não lida ao aplicar Atendimento humano');
       if (twin && twin.state !== STATE.HUMAN) await setConversationState(twin.id, STATE.HUMAN, ctx.userId || null, ctx.source, admin);
     }
@@ -458,7 +460,7 @@ export async function applyConversationLabels(admin, companyId, conv, refs, oper
   const { added, removed } = diff(before, after);
   if (added.length || removed.length) {
     await emit(companyId, 'conversation.labels_updated', {
-      conversation_id: conv.id, contact_id: conv.contact_id ?? null, remote_jid: conv.remote_jid,
+      conversation_id: conv.id, contact_id: conv.contact_id ?? null, remote_jid: conv.remote_jid, line_id: conv.line_id ?? null,
       labels: after, added, removed, source: ctx.source, user_id: ctx.userId || null,
     });
   }

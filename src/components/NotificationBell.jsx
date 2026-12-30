@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { Bell, MessageCircle, UserPlus, X, Check } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import { db } from '../lib/store';
+import { currentLineId } from '../lib/lines';
 
 const SEEN_KEY = 'flowmate:notif:lastSeen';
 
@@ -55,10 +56,13 @@ export default function NotificationBell() {
 
   // Carga inicial: últimas mensagens recebidas + leads recentes
   const loadInitial = useCallback(async () => {
+    // Só o número atual. Sem saber qual é, os leads aparecem e as mensagens não.
+    const lineId = await currentLineId().catch(() => null);
     // Puxa mais mensagens (30) porque vamos descartar as de quem não é contato.
     const [{ data: msgs }, leads, contacts] = await Promise.all([
-      supabase.from('whatsapp_messages')
+      !lineId ? { data: [] } : supabase.from('whatsapp_messages')
         .select('*')
+        .eq('line_id', lineId)
         .eq('from_me', false)
         .order('timestamp', { ascending: false })
         .limit(30),

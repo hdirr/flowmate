@@ -1,6 +1,7 @@
 import { adminClient, twinJid } from './db.js';
 import { dispatchWebhook } from './webhooks.js';
 import { isFeatureOn } from './features.js';
+import { companyLines, pickActive, lineIdOf, isArchivedLine, onLine, inheritFromArchived, copyUserLabels } from './lines.js';
 
 // Estados possíveis de uma conversa. Vocabulário genérico: o Flowmate não sabe o que é "IA",
 // ele sabe o que é automação.
@@ -30,7 +31,9 @@ async function findContactId(companyId, remoteJid, admin = adminClient()) {
 }
 
 // Busca a conversa; se não existir, cria em 'automation' (default).
-// Chaveada por (company_id, remote_jid) — contact_id é vinculado quando existe contato no CRM.
+// Chaveada por (company_id, line_id, remote_jid) — contact_id é vinculado quando existe contato no CRM.
+// ctx: { line, lines } de quem já sabe a linha (webhook); sem ele, a linha ativa. Conversa nova de quem
+// falava com um atendente no número anterior já nasce em 'human' (inheritFromArchived).
 //
 // P1-E0b — NUNCA grava automation sobre uma conversa existente:
 // - leitura com erro → devolve null (não cria, não sobrescreve). Quem chama trata null como
@@ -38,9 +41,17 @@ async function findContactId(companyId, remoteJid, admin = adminClient()) {
 // - criação com INSERT (não upsert): se outra requisição criou no meio-tempo (23505), relê;
 //   se a releitura falhar, null. Antes, um upsert com onConflict sobrescrevia o state.
 // admin é parâmetro só para teste (padrão: o cliente do servidor).
-export async function getOrCreateConversation(companyId, remoteJid, admin = adminClient()) {
-  const read = () => admin.from('conversations').select('*')
-    .eq('company_id', companyId).eq('remote_jid', remoteJid).maybeSingle();
+export async function getOrCreateConversation(companyId, remoteJid, admin = adminClient(), ctx = null) {
+  let line, lines;
+  try {
+    lines = ctx?.lines || await companyLines(admin, companyId);
+    line = ctx ? ctx.line : pickActive(lines);
+  } catch (e) {
+    console.error('[conversations] linha não lida; estado desconhecido:', e?.message || e);
+    return null;
+  }
+  const read = () => onLine(admin.from('conversations').select('*').eq('company_id', companyId), line)
+    .eq('remote_jid', remoteJid).maybeSingle();
 
   const { data: existing, error: readErr } = await read();
   if (readErr) {
@@ -60,20 +71,31 @@ export async function getOrCreateConversation(companyId, remoteJid, admin = admi
     return existing;
   }
 
+  let prev;
+  try { prev = (await inheritFromArchived(admin, companyId, lines, line, [remoteJid])).get(remoteJid) || null; }
+  catch (e) {
+    // Sem saber se havia atendente, não cria em automação.
+    console.error('[conversations] número anterior não lido; estado desconhecido:', e?.message || e);
+    return null;
+  }
   const contactId = await findContactId(companyId, remoteJid, admin);
   const { data: created, error: insErr } = await admin
     .from('conversations')
     .insert({
       company_id: companyId,
+      line_id: lineIdOf(line),
       remote_jid: remoteJid,
       contact_id: contactId,
-      state: STATE.AUTOMATION,
+      state: prev?.state || STATE.AUTOMATION,
       state_since: new Date().toISOString(),
+      state_by: prev?.state_by ?? null,
     })
     .select().single();
   if (!insErr) {
-    // Etiquetas (chave labels): o gatilho do banco pôs "Atendimento IA" na conversa nova.
-    await emitLabelsEvent(admin, created, 'system', null, { onlyIndividual: true });
+    if (prev) await copyUserLabels(admin, companyId, [{ id: created.id, from: prev.from }]);
+    // Etiquetas (chave labels): o gatilho do banco pôs a de sistema na conversa nova. Conversa de
+    // número arquivado (evento atrasado) não gera evento.
+    if (!isArchivedLine(line) && !ctx?.late) await emitLabelsEvent(admin, created, 'system', null, { onlyIndividual: true });
     return created;
   }
 
@@ -86,13 +108,17 @@ export async function getOrCreateConversation(companyId, remoteJid, admin = admi
   return null;
 }
 
-// Conversa gêmea (mesmo celular BR com/sem o 9º dígito, P1-E0) de uma conversa individual.
-// null quando não há gêmea ou ela não existe. error: true quando a leitura falhou.
-export async function findTwinConversation(companyId, remoteJid, admin = adminClient()) {
+// Conversa gêmea (mesmo celular BR com/sem o 9º dígito, P1-E0) de uma conversa individual, na mesma
+// linha (lineId; sem ele, a ativa). null quando não há gêmea ou ela não existe. error: true quando a
+// leitura falhou.
+export async function findTwinConversation(companyId, remoteJid, admin = adminClient(), lineId = null) {
   const twin = twinJid(remoteJid);
   if (!twin) return { twin: null, error: false };
-  const { data, error } = await admin.from('conversations').select('id, state, remote_jid')
-    .eq('company_id', companyId).eq('remote_jid', twin).maybeSingle();
+  let line = lineId;
+  try { if (!line) line = pickActive(await companyLines(admin, companyId)); }
+  catch (e) { console.error('[conversations] linha não lida:', e?.message || e); return { twin: null, error: true }; }
+  const { data, error } = await onLine(admin.from('conversations').select('id, state, remote_jid').eq('company_id', companyId), line)
+    .eq('remote_jid', twin).maybeSingle();
   return { twin: data || null, error: !!error };
 }
 
@@ -110,7 +136,7 @@ export async function resumeAutomation(conversation, companyId, actorUserId, sou
     await setConversationState(conversation.id, STATE.AUTOMATION, actorUserId, source, admin, quiet(conversation.id));
     changed.push(conversation.id);
   }
-  const { twin, error } = await findTwinConversation(companyId, conversation.remote_jid, admin);
+  const { twin, error } = await findTwinConversation(companyId, conversation.remote_jid, admin, conversation.line_id);
   if (error) console.error('[conversations] gêmea não lida ao retomar; o envio segue em 409 se ela estiver em human');
   if (twin && twin.state !== STATE.AUTOMATION) {
     await setConversationState(twin.id, STATE.AUTOMATION, actorUserId, source, admin, quiet(twin.id));
@@ -126,7 +152,7 @@ export async function resumeAutomation(conversation, companyId, actorUserId, sou
 export async function markTwinHuman(companyId, conversation, actorUserId, source, admin = adminClient()) {
   try {
     if (!conversation?.remote_jid || !(await isFeatureOn(companyId, 'labels', admin))) return;
-    const { twin, error } = await findTwinConversation(companyId, conversation.remote_jid, admin);
+    const { twin, error } = await findTwinConversation(companyId, conversation.remote_jid, admin, conversation.line_id);
     if (error) { console.error('[conversations] gêmea não lida; Atendimento humano só na própria conversa'); return; }
     if (twin && twin.state !== STATE.HUMAN) {
       const r = await setConversationState(twin.id, STATE.HUMAN, actorUserId, source, admin);
@@ -168,7 +194,7 @@ async function emitLabelsEvent(admin, conv, source, actorUserId, { prevState = n
     if (!added.length && !removed.length) return;
     await Promise.race([
       dispatchWebhook(conv.company_id, 'conversation.labels_updated', {
-        conversation_id: conv.id, contact_id: conv.contact_id ?? null, remote_jid: conv.remote_jid,
+        conversation_id: conv.id, contact_id: conv.contact_id ?? null, remote_jid: conv.remote_jid, line_id: conv.line_id ?? null,
         labels: all.map(brief), added, removed, source, user_id: actorUserId || null,
       }),
       new Promise(resolve => setTimeout(resolve, 3000)),
@@ -185,7 +211,7 @@ export async function setConversationState(conversationId, state, actorUserId = 
   let before = null;
   try {
     const { data } = await admin.from('conversations')
-      .select('company_id, contact_id, remote_jid, state').eq('id', conversationId).maybeSingle();
+      .select('company_id, contact_id, remote_jid, line_id, state').eq('id', conversationId).maybeSingle();
     before = data;
   } catch (e) { console.error('[conversations] leitura antes da troca falhou:', e?.message || e); }
 
@@ -207,6 +233,7 @@ export async function setConversationState(conversationId, state, actorUserId = 
           conversation_id: conversationId,
           contact_id: before.contact_id,
           remote_jid: before.remote_jid,
+          line_id: before.line_id ?? null,
           state,
           previous_state: before.state,
           changed_by: source || (actorUserId ? 'user' : 'phone'),

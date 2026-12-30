@@ -1,5 +1,6 @@
 import { supabase } from './supabase';
 import { auth } from './auth';
+import { currentLineId } from './lines';
 
 function dispatch() {
   window.dispatchEvent(new Event('flowmate:update'));
@@ -111,10 +112,12 @@ async function runAutomations(event, payload) {
         const { data: { session } } = await supabase.auth.getSession();
         const token = session?.access_token;
         if (token) {
-          const { data: groups } = await supabase
+          // Só grupos do número atual: o mesmo grupo pode existir também no anterior (sairia dobrado).
+          const lineId = await currentLineId().catch(() => null);
+          const { data: groups } = !lineId ? { data: [] } : await supabase
             .from('whatsapp_groups')
             .select('jid')
-            .eq('instance_name', `flowmate-${cid()}`)
+            .eq('line_id', lineId)
             .in('jid', action.groupIds);
           const msg = (action.body || '').replace(/\{nome\}/gi, '');
           for (const g of (groups || [])) {

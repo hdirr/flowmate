@@ -79,6 +79,7 @@ phone, email, tags`); no `GET /v1/leads/{id}` é o objeto **Contato** completo.
 { "id": "uuid", "type": "individual", "remote_jid": "5531999998888@s.whatsapp.net",
   "phone": "5531999998888", "contact_id": "uuid", "state": "automation",
   "state_since": "ISO", "state_by": null, "updated_at": "ISO",
+  "line_id": "uuid", "archived": false,
   "contact": { "id": "uuid", "name": "João" } }
 ```
 `type`: `individual` ou `group` (JID termina em `@g.us`). Em grupo, `phone` e `contact` são `null`
@@ -90,6 +91,8 @@ e `state` é só informativo (grupos não pausam).
 - **`contact`**: vem só pelo `contact_id` da conversa (`{ id, name }`). Sem `contact_id`, ou com
   contato que não existe mais: `contact: null`. Hoje a maioria das conversas não tem
   `contact_id`.
+- **`line_id`**: o número (linha) da empresa em que a conversa acontece. **`archived`**: `true` quando é de
+  um número que a empresa **não usa mais**: só leitura. Ver "Troca de número".
 - **`updated_at`** = **última mudança de estado** (automation ↔ human), **não** a última mensagem.
   A coluna não tem gatilho; só muda quando o estado muda. A lista ordena por `updated_at` desc,
   com nulos no fim e `id` como desempate.
@@ -192,15 +195,28 @@ sem mudança). O mesmo vale para `id` e `external_id`.
 ### `GET /v1/users` (P1-L5)
 Lista paginada de **Usuário** da empresa, por nome. Serve para descobrir ids (transferência futura).
 
+### Troca de número (CF-B, linhas)
+Cada número de WhatsApp da empresa é uma linha. Conectar outro número arquiva as conversas do anterior
+(nada é apagado) e o mesmo cliente ganha uma conversa nova, ligada ao mesmo contato.
+- **Depois da troca o `conversation_id` do cliente é outro.** Fluxo que guarda o id deve usar
+  `contact_id` ou o telefone.
+- Rotas por telefone (`GET`/`POST /v1/messages`, `GET /v1/contacts`) e `GET /v1/conversations`: só o número atual.
+- Conversa arquivada: `GET` responde com `archived: true`; enviar, mudar `state` ou etiquetar →
+  `409 conversation_archived` (`{ error, message, conversation_id }`), nada é feito.
+- `GET /v1/messages/{messageId}` busca pelo id em todos os números: pode devolver mensagem de conversa arquivada.
+- Eventos de conversa e mensagem: só do número atual, com `line_id`. Arquivar não gera evento por conversa.
+- Se um atendente estava na conversa no número anterior, a nova já começa em `human`, com as etiquetas de usuário.
+
 ### `GET /v1/conversations` (P1-L6)
-Filtros: `state` (`automation`/`human`), `type` (`individual`/`group`), `contactId`,
+Filtro `archived` (`true`/`false`, padrão `false`): `true` traz as dos números anteriores **no lugar** das atuais.
+Outros filtros: `state` (`automation`/`human`), `type` (`individual`/`group`), `contactId`,
 `updatedAfter`, `updatedBefore`. Ordem: `updated_at` desc. Lista de **Conversa**.
 
 ### `GET /v1/conversations/{id}` (P1-L7)
 Uma **Conversa** + `last_message` (objeto **Mensagem** ou `null`). 404 `conversation_not_found`
 (id que não é UUID, inexistente ou de outra empresa).
 
-`last_message` é a mensagem mais recente com o mesmo `remote_jid` da conversa (ordem `timestamp`
+`last_message` é a mensagem mais recente com o mesmo `remote_jid` e a mesma linha da conversa (ordem `timestamp`
 desc, depois `id`). Como o FlowMate guarda só **7 dias** de mensagens, **`last_message: null` é
 comum** em conversa parada há mais de uma semana. Não significa que a conversa não tem
 mensagens: as antigas ficam só na Evolution.
@@ -208,7 +224,7 @@ mensagens: as antigas ficam só na Evolution.
 ### `GET /v1/conversations/{id}/messages` (P1-L8)
 Lista paginada de **Mensagem**. Query `order`: `desc` (padrão, mais novas primeiro) ou `asc`;
 outro valor → `400 invalid_filter`. Ordem por `timestamp` e, no empate, `id` (mesma direção).
-Mensagens com o mesmo `remote_jid` da conversa. Só há **7 dias** de mensagens: conversa parada há
+Mensagens com o mesmo `remote_jid` e a mesma linha da conversa. Só há **7 dias** de mensagens: conversa parada há
 mais tempo devolve `items: []`. Conversa que não existe (ou id que não é UUID) →
 `404 conversation_not_found`.
 
@@ -544,6 +560,8 @@ envio automático segue a seção abaixo (ET-3).
 
 ## Eventos novos (payload de `data`)
 
+`message.received` e `message.sent` também ganharam `line_id` (campo a mais).
+
 Envelope igual ao de hoje: `{ event_id, event, data, company_id, timestamp }`, assinado.
 
 | Evento | `data` |
@@ -552,10 +570,10 @@ Envelope igual ao de hoje: `{ event_id, event, data, company_id, timestamp }`, a
 | `contact.tags_updated` | `{ contact_id, tags, added, removed, source: "api" }` |
 | `lead.updated` | `{ lead_id, contact_id, stage_id, pipeline_id, priority, changes: [..], source: "api" }` |
 | `note.created` | `{ note_id, contact_id, lead_id, text, source: "api" }` |
-| `conversation.state_changed` | `{ conversation_id, contact_id, remote_jid, state, previous_state, changed_by, user_id }` — `changed_by`: `user` (alguém da equipe pela tela: botão ou envio), `phone` (respondeu pelo celular), `api`. `user_id`: quem pausou pela tela (envio ou botão "pausar"); `null` ao devolver para automação pelo botão, pelo celular e pela API. Só sai quando o estado muda de fato; grupos não geram o evento. (P1-W1) |
+| `conversation.state_changed` | `{ conversation_id, contact_id, remote_jid, line_id, state, previous_state, changed_by, user_id }` — `changed_by`: `user` (alguém da equipe pela tela: botão ou envio), `phone` (respondeu pelo celular), `api`. `user_id`: quem pausou pela tela (envio ou botão "pausar"); `null` ao devolver para automação pelo botão, pelo celular e pela API. Só sai quando o estado muda de fato; grupos não geram o evento. (P1-W1) |
 | `label.created` | `{ label, source, user_id }` — `label` = Etiqueta completa. Só com a chave `labels` (vale para os 5 eventos de etiqueta). |
 | `label.updated` | `{ label, changes: ["name","color"], previous: { name, color }, source, user_id }` |
 | `label.deleted` | `{ label, contacts_removed, conversations_removed, source, user_id }` (não sai um `*.labels_updated` por contato/conversa) |
 | `contact.labels_updated` | `{ contact_id, labels, added, removed, source, user_id }` (etiquetas curtas). Sai pela tela, `POST /v1/contacts/{id}/labels`, E3 (`/tags`) e `POST /v1/contacts` com `tags`. **Não** sai pelo `PATCH /v1/contacts` antigo, `POST /v1/leads` nem pelas automações do navegador. |
-| `conversation.labels_updated` | `{ conversation_id, contact_id, remote_jid, labels, added, removed, source, user_id }` — `source`: `user` (tela: etiqueta, envio, botão "devolver"), `api`, `phone` (respondeu pelo celular → Atendimento humano), `system` (conversa nova → Atendimento IA). Junto com o `conversation.state_changed` quando a etiqueta de sistema muda. |
+| `conversation.labels_updated` | `{ conversation_id, contact_id, remote_jid, line_id, labels, added, removed, source, user_id }` — `source`: `user` (tela: etiqueta, envio, botão "devolver"), `api`, `phone` (respondeu pelo celular → Atendimento humano), `system` (conversa nova → Atendimento IA). Junto com o `conversation.state_changed` quando a etiqueta de sistema muda. |
 | `whatsapp.connection` | `{ status: "connected" \| "disconnected", phone, instance }` |

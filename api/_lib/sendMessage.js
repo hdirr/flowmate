@@ -2,6 +2,7 @@ import { adminClient, instanceNameFor, toWhatsAppNumber } from './db.js';
 import { getOrCreateConversation, setConversationState, findTwinConversation, markTwinHuman, STATE } from './conversations.js';
 import { dispatchWebhook } from './webhooks.js';
 import { isFeatureOn, automationBlockedByHuman } from './features.js';
+import { isArchivedLine, companyLines } from './lines.js';
 import { deliver, findByIdempotencyKey, processOutbound, outboundRetryDelaySeconds, MAX_ATTEMPTS as OUT_MAX_ATTEMPTS, AMBIGUOUS_PREFIX } from './outbound.js';
 
 const EVOLUTION_URL = process.env.EVOLUTION_API_URL;
@@ -14,7 +15,7 @@ const EVOLUTION_KEY = process.env.EVOLUTION_API_KEY;
 export async function findPausedConversation(admin, companyId, conversation, remoteJid) {
   if (!conversation) return { id: null, state: STATE.HUMAN };
   if (conversation.state !== STATE.AUTOMATION) return conversation;
-  const { twin, error } = await findTwinConversation(companyId, remoteJid, admin);
+  const { twin, error } = await findTwinConversation(companyId, remoteJid, admin, conversation.line_id);
   if (error) return { id: conversation.id ?? null, state: STATE.HUMAN };
   return twin && twin.state !== STATE.AUTOMATION ? twin : null;
 }
@@ -134,6 +135,7 @@ async function finishSent(admin, { companyId, conversation, instanceName, remote
   await admin.from('whatsapp_messages').insert({
     company_id: companyId,
     conversation_id: conversation.id,
+    line_id: conversation.line_id ?? null,
     instance_name: instanceName,
     remote_jid: remoteJid,
     participant_jid: null,
@@ -165,6 +167,7 @@ async function finishSent(admin, { companyId, conversation, instanceName, remote
     conversation_id: conversation.id,
     contact_id: conversation.contact_id,
     remote_jid: remoteJid,
+    line_id: conversation.line_id ?? null,
     to: number,
     content: content || null,
     media_url: media?.url || null,
@@ -249,6 +252,17 @@ export async function retryOutbound(admin, { deadline, deliverImpl } = {}) {
       const conv = await loadConv(row);
       if (!conv) {
         await admin.from('outbound_messages').update({ status: 'failed', last_error: 'conversa não encontrada' }).eq('id', row.id);
+        return { kind: 'failed' };
+      }
+      // O número trocou enquanto a mensagem esperava: não sai pelo número novo.
+      let line;
+      try { line = (await companyLines(admin, row.company_id)).find(l => l.id === conv.line_id); }
+      catch {   // não deu para saber: volta para a fila, sem contar tentativa
+        await admin.from('outbound_messages').update({ status: 'pending' }).eq('id', row.id);
+        return { kind: 'retry' };
+      }
+      if (isArchivedLine(line)) {
+        await admin.from('outbound_messages').update({ status: 'failed', last_error: 'conversation_archived (o número foi trocado antes do reenvio)' }).eq('id', row.id);
         return { kind: 'failed' };
       }
       const attempts = row.attempts + 1;

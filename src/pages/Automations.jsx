@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { db } from '../lib/store';
 import { supabase } from '../lib/supabase';
+import { currentLineId } from '../lib/lines';
 import { auth, userStore, ROLE_LABELS } from '../lib/auth';
 import {
   Plus, Trash2, Bot, Zap, X, ToggleLeft, ToggleRight,
@@ -52,11 +53,12 @@ function StepConfig({ action, onChange, stages, pipelines = [] }) {
 
   useEffect(() => { db.customFields.list().then(setFields); }, []);
   useEffect(() => {
-    supabase.from('whatsapp_groups')
-      .select('id, jid, name')
-      .eq('instance_name', `flowmate-${auth.currentCompanyId()}`)
-      .order('name')
-      .then(({ data }) => setGroups(data || []));
+    // Só grupos do número atual
+    currentLineId().then(lineId => (lineId
+      ? supabase.from('whatsapp_groups').select('id, jid, name').eq('line_id', lineId).order('name')
+      : { data: [] }))
+      .then(({ data }) => setGroups(data || []))
+      .catch(() => setGroups([]));
   }, []);
 
   async function uploadMedia(e) {
@@ -446,10 +448,9 @@ export default function Automations() {
     // Só exige lead quando há ações que dependem de lead.
     if (hasLeadActions && stageLeads.length === 0) { setRunResult({ wfId: wf.id, error: 'Nenhum lead encontrado na etapa configurada.' }); return; }
 
-    // Token e instância para envio real de WhatsApp
+    // Token para envio real de WhatsApp
     const { data: { session } } = await supabase.auth.getSession();
     const token = session?.access_token;
-    const instanceName = `flowmate-${auth.currentCompanyId()}`;
 
     for (const lead of stageLeads) {
       for (const action of wf.actions) {
@@ -495,10 +496,11 @@ export default function Automations() {
     for (const action of wf.actions) {
       if (action.type !== 'send_whatsapp_group') continue;
       if (!(action.body || action.mediaUrl) || !token || !(action.groupIds?.length)) continue;
-      const { data: groups } = await supabase
+      const lineId = await currentLineId().catch(() => null);
+      const { data: groups } = !lineId ? { data: [] } : await supabase
         .from('whatsapp_groups')
         .select('jid, name')
-        .eq('instance_name', instanceName)
+        .eq('line_id', lineId)
         .in('jid', action.groupIds);
       for (const g of (groups || [])) {
         const msg = (action.body || '').replace(/\{nome\}/gi, '');

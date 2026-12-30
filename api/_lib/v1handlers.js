@@ -2,6 +2,7 @@ import { adminClient, jidFor, twinJid } from './db.js';
 import { readIdempotencyKey, queueFields } from './v1/http.js';
 import { sendMessage } from './sendMessage.js';
 import { dispatchWebhook } from './webhooks.js';
+import { activeLine, onLine } from './lines.js';
 
 // ─── helpers ─────────────────────────────────────────────────
 
@@ -23,7 +24,7 @@ function conversationJids(phone) {
   return twin ? [jid, twin] : [jid];
 }
 
-// Conversa de um telefone, como as rotas antigas devolvem ({ id, state, state_since }).
+// Conversa de um telefone no número ATUAL da empresa, como as rotas antigas devolvem ({ id, state, state_since }).
 // Com gêmeas, a que está em human ganha (o consumidor não pode ler "automation" se alguém
 // assumiu numa delas); senão, a do JID normalizado. Leitura com erro → CONV_UNAVAILABLE
 // (P1-E0b: a rota responde 503 em vez de afirmar "automation").
@@ -31,8 +32,11 @@ const CONV_UNAVAILABLE = Symbol('conversation_unavailable');
 async function findConversationByPhone(admin, companyId, phone) {
   const jids = conversationJids(phone);
   if (!jids.length) return null;
-  const { data, error } = await admin.from('conversations')
-    .select('id, state, state_since, remote_jid').eq('company_id', companyId).in('remote_jid', jids);
+  let line;
+  try { line = await activeLine(admin, companyId); }
+  catch (e) { console.error('[v1] linha não lida:', e?.message || e); return CONV_UNAVAILABLE; }
+  const { data, error } = await onLine(admin.from('conversations')
+    .select('id, state, state_since, remote_jid').eq('company_id', companyId), line).in('remote_jid', jids);
   if (error) {
     console.error('[v1] leitura da conversa falhou:', error.message || error);
     return CONV_UNAVAILABLE;
@@ -272,9 +276,12 @@ export async function handleMessages(req, res, companyId) {
 
     // Histórico das duas gêmeas juntas (é o mesmo celular). Telefone sem dígitos → vazio.
     const jids = conversationJids(phone);
-    const { data: msgs } = jids.length ? await admin.from('whatsapp_messages')
+    let line;
+    try { line = await activeLine(admin, companyId); }
+    catch (e) { console.error('[v1] linha não lida:', e?.message || e); return res.status(503).json({ error: 'conversation_unavailable' }); }
+    const { data: msgs } = jids.length ? await onLine(admin.from('whatsapp_messages')
       .select('content, from_me, sender, timestamp, message_type, media_url, message_id')
-      .eq('company_id', companyId).in('remote_jid', jids)
+      .eq('company_id', companyId), line).in('remote_jid', jids)
       .order('timestamp', { ascending: false }).limit(limit) : { data: [] };
 
     return res.status(200).json({

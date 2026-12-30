@@ -3,6 +3,7 @@ import { getOrCreateConversation, setConversationState, resumeAutomation, STATE 
 import { permissionChecker } from '../_lib/permissions.js';
 import { getFeatures, _clearFeatureCache } from '../_lib/features.js';
 import { V1Error, isUuid } from '../_lib/v1/http.js';
+import { activeLine, companyLines, pickActive, isArchivedLine, onLine, chatList, linesForScreen } from '../_lib/lines.js';
 import {
   requireLabels, listLabels, createLabel, updateLabel, deleteLabel, labelMap, getLabel,
   labelsOfContacts, labelsOfConversations, applyContactLabels, applyConversationLabels,
@@ -20,13 +21,16 @@ import {
 //   POST   contact-labels { contact_id, label_id, op: add|remove }       (quem vê o contato ou o chat)
 //   GET    conversation-labels?to=          → { labels } (conversa + gêmea)
 //   POST   conversation-labels { to, label_id, op: add|remove }          (quem vê o chat)
+// Fora da chave labels (CF-B, linhas):
+//   GET    lines                            → { current, archived: [] } (arquivadas só para admin)
+//   GET    list[?line=id]                   → lista do Chats de um número (sem line: o atual)
 // Uma rota por segmento: fora do Next.js a Vercel não entrega [...path] com várias partes.
 export default async function handler(req, res) {
   const segments = req.query?.path ?? req.query?.['...path'];
   let route = Array.isArray(segments) ? segments.join('/') : (segments || '');
   if (!route) route = (req.url || '').split('?')[0].replace(/^\/(api\/)?conversations\//, '').replace(/\/+$/, '');
 
-  const routes = { state: handleState, labels: handleLabels, 'label-map': handleLabelMap, 'contact-labels': handleContactLabels, 'conversation-labels': handleConversationLabels, 'label-settings': handleLabelSettings };
+  const routes = { state: handleState, labels: handleLabels, 'label-map': handleLabelMap, 'contact-labels': handleContactLabels, 'conversation-labels': handleConversationLabels, 'label-settings': handleLabelSettings, lines: handleLines, list: handleList };
   const fn = routes[route];
   if (!fn) return res.status(404).json({ error: 'not_found' });
 
@@ -36,16 +40,41 @@ export default async function handler(req, res) {
 
   const admin = adminClient();
   try {
-    await requireLabels(who.companyId, admin);
+    if (fn !== handleLines && fn !== handleList) await requireLabels(who.companyId, admin);
     return await fn(req, res, who, admin);
   } catch (e) {
     if (e instanceof V1Error) return res.status(e.status).json({ error: e.error, message: e.message, ...(e.extra || {}) });
     console.error(`[conversations/${route}] falhou:`, e?.message || e);
-    return res.status(500).json({ error: 'internal_error', message: 'Erro ao processar as etiquetas.' });
+    return res.status(500).json({ error: 'internal_error', message: 'Não foi possível concluir agora. Tente de novo.' });
   }
 }
 
-// ─── state (antigo state.js, sem mudança) ───
+// ─── linhas (números) e lista do Chats ───
+async function roleOf(admin, who) {
+  const { data, error } = await admin.from('user_profiles').select('role').eq('id', who.userId).eq('company_id', who.companyId).maybeSingle();
+  if (error) throw error;
+  return data?.role || null;
+}
+async function handleLines(req, res, who, admin) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'method_not_allowed' });
+  const [lines, role] = await Promise.all([companyLines(admin, who.companyId), roleOf(admin, who)]);
+  return res.status(200).json(linesForScreen(lines, role === 'admin'));
+}
+async function handleList(req, res, who, admin) {
+  if (req.method !== 'GET') return res.status(405).json({ error: 'method_not_allowed' });
+  const [lines, role, can] = await Promise.all([companyLines(admin, who.companyId), roleOf(admin, who), permissionsOf(admin, who)]);
+  if (!canSeeChats(can)) throw forbidden('Sem permissão para ver os chats.');
+  const wanted = String(req.query?.line || '');
+  const line = wanted ? lines.find(l => l.id === wanted) : pickActive(lines);
+  // Arquivada só para o admin; para os outros é como se não existisse.
+  if (wanted && (!line || (isArchivedLine(line) && role !== 'admin'))) throw new V1Error(404, 'line_not_found', 'Número não encontrado.');
+  // A tela busca novidades a partir daqui (com folga: a gravação pode terminar depois da leitura).
+  const as_of = new Date(Date.now() - 10_000).toISOString();
+  const list = await chatList(admin, who.companyId, line);
+  return res.status(200).json({ line_id: line?.id ?? null, archived: isArchivedLine(line), as_of, lines: linesForScreen(lines, role === 'admin'), ...list });
+}
+
+// ─── state (antigo state.js) ───
 // GET  /api/conversations/state?to=5531999998888   → { state, state_since, state_by }
 // POST /api/conversations/state  { to, state }     → transiciona (retomada manual)
 //
@@ -64,10 +93,13 @@ async function handleState(req, res, who) {
   if (req.method === 'GET') {
     const admin = adminClient();
     const twin = twinJid(remoteJid);
-    const { data, error } = await admin
+    let line;
+    try { line = await activeLine(admin, who.companyId); }
+    catch (e) { console.error('[conversations/state] linha não lida:', e?.message || e); return res.status(503).json({ error: 'state_unavailable' }); }
+    const { data, error } = await onLine(admin
       .from('conversations')
       .select('id, remote_jid, state, state_since, state_by')
-      .eq('company_id', who.companyId)
+      .eq('company_id', who.companyId), line)
       .in('remote_jid', twin ? [remoteJid, twin] : [remoteJid]);
     // Leitura falhou: não afirma "automação" (a tela mantém o que já mostrava).
     if (error) return res.status(503).json({ error: 'state_unavailable' });
@@ -168,7 +200,7 @@ async function handleLabelSettings(req, res, who, admin) {
 
 async function handleLabelMap(req, res, who, admin) {
   if (req.method !== 'GET') return res.status(405).json({ error: 'method_not_allowed' });
-  return res.status(200).json(await labelMap(admin, who.companyId));
+  return res.status(200).json(await labelMap(admin, who.companyId, await activeLine(admin, who.companyId)));
 }
 
 // Uma etiqueta por vez (tela): op add|remove → as operações da /v1.
@@ -214,9 +246,10 @@ async function handleConversationLabels(req, res, who, admin) {
   if (!canSeeChats(can)) throw forbidden('Sem permissão para ver os chats.');
   const jid = jidOfTarget(req.method === 'GET' ? req.query?.to : req.body?.to);
   const twin = twinJid(jid);
+  const line = await activeLine(admin, who.companyId);
   const readConvs = async () => {
-    const { data, error } = await admin.from('conversations').select('id, remote_jid, contact_id, state')
-      .eq('company_id', who.companyId).in('remote_jid', twin ? [jid, twin] : [jid]);
+    const { data, error } = await onLine(admin.from('conversations').select('id, remote_jid, contact_id, state, line_id')
+      .eq('company_id', who.companyId), line).in('remote_jid', twin ? [jid, twin] : [jid]);
     if (error) throw error;
     return data || [];
   };

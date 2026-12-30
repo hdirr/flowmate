@@ -1,4 +1,5 @@
 import { instanceNameFor } from './db.js';
+import { activeLine, onLine } from './lines.js';
 // CF-A · A5 — Saúde e alertas (PLANO-CONFIABILIDADE.md).
 //
 // - lineHealth: saúde da linha de UMA empresa (tela de saúde do admin; chave `health`).
@@ -46,8 +47,8 @@ export async function lineHealth(db, companyId, { evoFetch, now = Date.now() } =
     .select('instance_name, status, phone, updated_at').eq('company_id', companyId).maybeSingle();
   if (iErr) throw new Error(`whatsapp_instances: ${iErr.message}`);
 
-  const { data: lastIn, error: mErr } = await db.from('whatsapp_messages')
-    .select('timestamp').eq('company_id', companyId).eq('from_me', false)
+  const { data: lastIn, error: mErr } = await onLine(db.from('whatsapp_messages')
+    .select('timestamp').eq('company_id', companyId), await activeLine(db, companyId)).eq('from_me', false)
     .order('timestamp', { ascending: false }).limit(1);
   if (mErr) throw new Error(`whatsapp_messages: ${mErr.message}`);
 
@@ -202,15 +203,15 @@ export function silentLimitMs({ count, windowMs }) {
 // Movimento dos 7 dias completos anteriores a `ref` (a última recebida: os dias mortos não entram
 // na conta), só dentro da janela. Uma contagem por dia, pelo índice company_id + timestamp.
 // Erro de leitura lança: quem chama não mexe no alerta.
-async function silentBaseline(db, companyId, ref) {
+async function silentBaseline(db, companyId, line, ref) {
   let activeDays = 0, count = 0, windowMs = 0;
   const today = brtDayStart(ref);
   for (let i = 1; i <= 7; i++) {
     const w = windowOfDay(today - i * DAY_MS);
     if (!w) continue;
-    const { count: n, error } = await db.from('whatsapp_messages')
+    const { count: n, error } = await onLine(db.from('whatsapp_messages')
       .select('id', { count: 'exact', head: true })
-      .eq('company_id', companyId).eq('from_me', false)
+      .eq('company_id', companyId), line).eq('from_me', false)
       .gte('timestamp', Math.floor(w.start / 1000)).lt('timestamp', Math.floor(w.end / 1000));
     if (error) throw new Error(`whatsapp_messages: ${error.message}`);
     windowMs += w.end - w.start;
@@ -255,8 +256,10 @@ async function silentDiagnosis(evoFetch, instanceName, lastInSec, deadline) {
 // open: o alerta aberto ({ detail, opened_at }), se houver. Aberto, só fecha quando chega
 // mensagem: sem novas contagens nem nova consulta à Evolution (a causa é a vista na abertura).
 export async function evaluateSilence(db, { companyId, instanceName, evoFetch, now = Date.now(), open = null, deadline = Date.now() + EVO_TIMEOUT_MS }) {
-  const { data: lastIn, error } = await db.from('whatsapp_messages')
-    .select('timestamp').eq('company_id', companyId).eq('from_me', false)
+  // Só o número atual: o silêncio do anterior não conta, nem o movimento dele.
+  const line = await activeLine(db, companyId);
+  const { data: lastIn, error } = await onLine(db.from('whatsapp_messages')
+    .select('timestamp').eq('company_id', companyId), line).eq('from_me', false)
     .order('timestamp', { ascending: false }).limit(1);
   if (error) throw new Error(`whatsapp_messages: ${error.message}`);
   const lastInSec = Number(lastIn?.[0]?.timestamp);
@@ -267,7 +270,7 @@ export async function evaluateSilence(db, { companyId, instanceName, evoFetch, n
   // Alerta novo só abre dentro da janela (à noite e no domingo, nem as contagens).
   const w = windowOfDay(brtDayStart(now));
   if (!w || now < w.start || now >= w.end) return { silent: false };
-  const base = await silentBaseline(db, companyId, lastInSec * 1000);
+  const base = await silentBaseline(db, companyId, line, lastInSec * 1000);
   if (base.activeDays < SILENT_MIN_ACTIVE_DAYS) return { silent: false };
   const limit = silentLimitMs(base);
   if (silence < limit) return { silent: false };
