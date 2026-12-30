@@ -1,0 +1,124 @@
+# Desenho — linha (número) como entidade, troca de número e retenção
+
+> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **não rodado**). Nenhum
+> código mudou. Próximo passo: o Agadir roda a PARTE 0 (só leitura) e responde às decisões do fim.
+
+## É a CF-B1 + B2
+O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
+conversa única por `(empresa, linha, telefone)` (B2). Troca de número é o caso de duas linhas em
+sequência na mesma instância. Então é esse desenho, não algo provisório; multi-linha (B3+) aproveita.
+
+## Como marca a linha
+- **`whatsapp_lines`:** uma por número da empresa. `ended_at` nulo = ativa; preenchido = arquivada.
+- **`line_id`** em conversas, mensagens e grupos, gravado na entrada e nunca recalculado.
+- **Arquivar = encerrar a linha: 1 registro**, com 100 ou 10 milhões de mensagens. Por isso não há coluna
+  "arquivado" em cada conversa: filtrar pela linha ativa já a exclui, no mesmo índice.
+- **Conversa do mesmo cliente no número novo:** conversa nova, ligada ao mesmo contato.
+- **Quando troca:** ao **conectar** um número diferente, não ao clicar em desconectar. Reconectar o mesmo
+  não muda nada, e um número antigo que volta reabre a linha dele. Vale também para troca fora do botão.
+- **Critério para nunca voltar o antigo:**
+  - webhook: o evento traz o número dono da sessão (`sender`, v2.3.7). Evento atrasado do número antigo
+    vai para a linha antiga;
+  - importar, reconciliação e histórico: só mensagens a partir de `started_at` da linha (quando o antigo
+    saiu). A Evolution não guarda o dono em cada mensagem, então a data é o critério possível ali. Conversa
+    que o chip novo já tinha **antes** da troca fica de fora, ou aparece como do número anterior;
+  - tela: a política de acesso (RLS) esconde linha arquivada de quem não é admin, até em aba antiga.
+
+## Contatos: nenhum seria arquivado
+Pela `/v1` (empresa do Agadir): **9 contatos, 9 com lead. Ficam 9, arquivados 0.**
+- **Nenhum caminho do código cria contato pelo WhatsApp:** só tela, importação, `/v1` e formulário
+  público. Todo contato já é "salvo no CRM", então não criei marca de arquivado em contato. A 0.2
+  confere isso em todas as empresas; se `sem_nenhuma_marca` vier maior que 0, revemos.
+- O que parecia contato misturado são conversas, grupos e "Novos contatos chegando", que sai das
+  mensagens e passa a olhar só a linha ativa.
+- Hoje no banco: 303 conversas (269 individuais, 34 grupos) e ~7,3 mil mensagens de ~9 dias. A divisão
+  entre os números sai na 0.3.
+
+## Filtro "Número anterior" (só admin)
+- Em Chats, um seletor: "Número atual" (padrão) e "Número anterior · final 1234 · até 30/12".
+- Mostra conversas, grupos e mensagens daquele número, **só leitura**: sem campo de envio.
+- Fora de Início, sino, "Novos contatos" e filtros de etiqueta.
+
+## Efeito na `/v1` e no n8n
+| Onde | Mudança |
+| --- | --- |
+| `GET /v1/conversations`, histórico por telefone, `POST /v1/messages` | só a linha ativa |
+| `GET /v1/conversations?archived=true` | as do número anterior |
+| `GET /v1/conversations/{id}` de uma arquivada | responde, com `archived: true` |
+| Enviar para conversa arquivada | `409 conversation_archived` (sairia pelo número novo sem o n8n saber) |
+| Eventos | só da linha ativa; ganham `line_id` (campo a mais). Arquivar não dispara evento por conversa |
+| Contatos, leads, notas, etiquetas | nada muda |
+
+**Para o n8n:** depois da troca, o mesmo cliente tem outro `conversation_id`. Fluxo que guarda o id deve
+usar o `contact_id` ou o telefone.
+
+## Desempenho (Postgres local, 60 mil mensagens; produção: 0.7, 0.8, 3.3 e 3.4)
+| Lista | Antes | Depois |
+| --- | --- | --- |
+| Chats | baixa todas as mensagens de 7 dias (27 mil, em páginas de mil; 107 blocos cada) | 50 conversas com a última mensagem: 206 blocos no total, 0,5 ms |
+| `GET /v1/conversations` | lê e ordena a empresa toda: 144 blocos | 3 blocos, 0,04 ms |
+| Mensagens de uma conversa | 2.429 blocos, 12,7 ms | 5 blocos, 0,02 ms |
+
+O "depois" não cresce com o arquivado. A tela de Chats passa a listar conversas e a carregar mensagens só
+da conversa aberta. Isso corrige também um **defeito de hoje:** o id da mensagem é UUID, mas a busca de
+novidades do Chats trata o id como número e nunca encontra nada.
+
+## Retenção em camadas
+1. **Ativo:** número atual. Continua a janela de 7 dias (+2) do FlowMate; o resto fica na Evolution.
+2. **Arquivado:** número anterior, fora das buscas, por 6 meses (configurável por empresa).
+3. **Frio (pronto, desligado):** exporta para o bucket **privado** `line-archive`, um pacote por linha
+   (partes comprimidas + manifesto com contagem e soma de verificação), relê e confere, e só então apaga
+   em lotes pequenos. `line_exports` guarda cada passo. Sem `verified`, não apaga.
+
+## ⚠️ Urgente: a importação automática desfaz isto todo dia
+- "Importar conversas" traz mensagens do número antigo **e** apaga as com mais de 9 dias da instância toda.
+- **Ela roda sozinha:** com a tela de Chats aberta por um admin, a cada 10 minutos, por causa do defeito do
+  id descrito acima (`Chats.jsx`: a busca de novidades nunca acha nada e a tela pensa que parou de receber).
+- **Consequência:** por volta de **08/01**, 9 dias depois da troca, não sobra no FlowMate nenhuma mensagem do
+  número antigo para arquivar. Na Evolution elas continuam.
+- **Proposta: um deploy pequeno antes do resto, sem SQL.** Importar e reconciliar só a partir da data da
+  troca (`whatsapp_number_changes`, que já existe), não apagar nada em empresa que trocou de número e
+  corrigir a busca de novidades do Chats. Depende do ok do Agadir (decisão 0).
+- **Até lá:** não deixar o Chats aberto como admin e não clicar em "Importar conversas".
+
+## Proteção do disco
+- **Supabase:** `database_size_bytes()` a cada rodada do job. 70 % → alerta; 85 % → alerta crítico e a
+  camada fria antecipa, da linha mais antiga para a mais nova (sempre com o arquivo conferido).
+- **Evolution:** ela não informa o disco. Precisa de um token do Railway (decisão 3).
+- Tudo depende do agendador (`JOBS_SECRET` + PARTE 7 da CF-A).
+
+## Estimativas
+Base: ~800 mensagens/dia nesta linha (34 grupos incluídos) e ~720 bytes por mensagem com os índices novos
+(medido localmente; uso 1 KB por folga). A 0.4 e a 0.5 trocam a estimativa pelo valor real.
+
+| Cenário por linha | Ocupa | Supabase grátis (500 MB) | Pro (8 GB) |
+| --- | --- | --- | --- |
+| **Política proposta** (7–9 dias no banco) | ~8 MB estáveis | ~35 linhas | ~700 linhas |
+| Proposta + caixa de entrada durável (evento cru, 7 dias) | ~25 MB | ~12 | ~230 |
+| Guardar tudo do número atual, 6 meses | ~24 MB/mês → ~145 MB | ~2 | ~40 |
+
+Contas a 70 % do limite (o ponto do alerta). Cada número arquivado soma ~8 MB por até 6 meses. No grátis, o
+projeto pausa sem uso, e o tráfego do Chats atual pesa antes do disco; no Pro, com centenas de linhas, o
+limite passa a ser processamento e a Evolution, não o banco.
+
+## Ordem segura
+1. PARTE 0 (leitura) e decisões. 2. PARTE 1 (aditiva; o código de hoje segue igual). 3. Eu faço o código e
+o deploy. 4. PARTE 1 de novo (preenche quem entrou no intervalo) e PARTE 2 (separa a troca de 30/12), **só com o meu
+aviso**. 5. PARTE 3 (conferência). **Do passo 2 ao 4, não trocar de número.** Depois da PARTE 2, o código liga
+ao CRM as conversas criadas a partir de mensagens importadas (elas nascem sem contato).
+
+## Decisões do Agadir
+0. **Deploy pequeno de proteção agora?** (seção "Urgente") *Recomendo sim*, antes de 08/01.
+1. **Atendente na conversa na hora da troca:** a conversa nova começa com "Atendimento humano" também?
+   *Recomendo sim:* evita a automação responder por cima. (O SQL já faz assim para a troca de 30/12.)
+2. **Histórico do número antigo além dos ~9 dias:** só existe na Evolution (~318 mil mensagens). "Número
+   anterior" deve ler de lá ao rolar para cima? *Recomendo sim*, só admin, e não podar a Evolution antes.
+3. **Alerta do volume do Railway:** criar um token do projeto e pôr na Vercel? *Recomendo sim*; sem ele, o
+   volume segue conferido à mão.
+
+## Teste do SQL
+35/35 num Postgres 17 local com dados fictícios: as quatro partes, reexecução, código de hoje e código novo
+gravando entre as PARTES 1 e 2, várias trocas no mesmo dia, empresa sem troca, mensagem sem conversa ou sem
+data, etiquetas, grupo nos dois números, acesso de vendedor e admin, troca futura, evento atrasado, número
+que volta, recusas da PARTE 2 e o rollback das PARTES 1 e 2 (com outra empresa que trocou depois).
+**Não testado:** no banco real.
