@@ -1,7 +1,7 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
-> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **não rodado**). Nenhum
-> código da linha foi escrito ainda. Próximo passo: o Agadir roda a PARTE 0 (só leitura) e responde às decisões do fim.
+> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **só a PARTE 0 rodada**). Nenhum
+> código da linha foi escrito ainda. PARTE 0 rodada em 30/12 (0.1 a 0.6b). Próximo passo: PARTE 1 **na versão corrigida** e as consultas 0.9 a 0.11. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -63,6 +63,24 @@ O "depois" não cresce com o arquivado. A tela de Chats passa a listar conversas
 da conversa aberta. Isso corrige também um **defeito de hoje:** o id da mensagem é UUID, mas a busca de
 novidades do Chats trata o id como número e nunca encontra nada.
 
+## Resultado da PARTE 0 (produção, 2026-12-30)
+| Consulta | Resultado |
+| --- | --- |
+| 0.1 trocas | 1, `connected`; o antigo saiu às 14:34 UTC e o novo entrou às 18:42 UTC |
+| 0.2 contatos | 9, todos salvos no CRM; `sem_nenhuma_marca` 0: **nenhum contato arquivado** |
+| 0.3 mensagens | 7.249 do antigo, 22 do novo; 303 conversas (4 com mensagem do novo); 41 grupos |
+| 0.4 e 0.5 tamanho | mensagens: 22 MB + 15 MB de índices (**~5,3 KB por mensagem**); banco 51 MB; ~802 mensagens/dia |
+| 0.6 e 0.6b | chaves únicas como previsto; 0 conversas sem registro |
+| 0.7 e 0.8 | não mediram: usavam `whatsapp_instances`, que está **vazia**. Corrigidas |
+
+- **`whatsapp_instances` vazia:** o código grava nela em `/connect`, `/status` e no evento de conexão, mas ignora o
+  erro. O provável é o banco recusar sem ninguém ver (a outra hipótese é a linha ter sido apagada); a 0.9 separa as duas. A tela funciona porque pergunta o estado à Evolution.
+  **Sem ela, a reconciliação pula a empresa e os alertas de linha caída e de linha silenciosa não disparam**,
+  mesmo com as chaves ligadas. A PARTE 1 antiga não criaria nenhuma linha; a corrigida parte das empresas com
+  dados de WhatsApp.
+- **`conversations` sem política: intencional** (`supabase_rls.sql`, seção 6): só o servidor lê. A lista nova do
+  Chats vai pelo servidor, sem abrir a tabela. A política da PARTE 1 é restritiva e não libera nada.
+
 ## Retenção em camadas
 1. **Ativo:** número atual. Continua a janela de 7 dias (+2) do FlowMate; o resto fica na Evolution.
 2. **Arquivado:** número anterior, fora das buscas, por 6 meses (configurável por empresa).
@@ -89,7 +107,7 @@ Configurações → WhatsApp a linha "Última troca", ou na consulta 0.1.
 **O que ainda não resolve:** o que já está misturado na tela continua misturado, e rolar uma conversa para cima
 (ou abrir uma sem mensagens recentes) ainda busca na Evolution mensagens do número antigo, só para exibir. Isso é
 das PARTES 1 e 2 e do código novo.
-**Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce ~24 MB por mês até a política nova.
+**Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce ~24 MB por mês na estimativa, ou até ~125 MB no pior caso medido, até a política nova.
 **Pendência antiga encontrada** (não mexi; está desligada): em dia, a reconciliação repete a última janela até o
 prazo da rodada acabar.
 **Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
@@ -102,7 +120,11 @@ prazo da rodada acabar.
 
 ## Estimativas
 Base: ~800 mensagens/dia nesta linha (34 grupos incluídos) e ~720 bytes por mensagem com os índices novos
-(medido localmente; uso 1 KB por folga). A 0.4 e a 0.5 trocam a estimativa pelo valor real.
+(medido localmente; uso 1 KB por folga).
+
+> ⚠️ **A produção mediu ~5,3 KB por mensagem (30/12), 5 vezes a base desta tabela.** A 0.10 diz quanto é sobra de
+> linhas apagadas (some com manutenção) e quanto é conteúdo. Até lá, considere o pior caso: ~38 MB por linha em
+> 9 dias e ~125 MB por mês sem a limpeza por idade.
 
 | Cenário por linha | Ocupa | Supabase grátis (500 MB) | Pro (8 GB) |
 | --- | --- | --- | --- |
@@ -120,17 +142,22 @@ o deploy. 4. PARTE 1 de novo (preenche quem entrou no intervalo) e PARTE 2 (sepa
 aviso**. 5. PARTE 3 (conferência). **Do passo 2 ao 4, não trocar de número.** Depois da PARTE 2, o código liga
 ao CRM as conversas criadas a partir de mensagens importadas (elas nascem sem contato).
 
-## Decisões do Agadir
+## Decisões do Agadir (respondidas em 2026-12-30: **sim nas três**)
 0. ~~Deploy pequeno de proteção agora?~~ **Sim** (30/12); ver "Proteção até a linha existir".
 1. **Atendente na conversa na hora da troca:** a conversa nova começa com "Atendimento humano" também?
-   *Recomendo sim:* evita a automação responder por cima. (O SQL já faz assim para a troca de 30/12.)
+   **Sim:** evita a automação responder por cima. (O SQL já faz assim para a troca de 30/12.)
 2. **Histórico do número antigo além dos ~9 dias:** só existe na Evolution (~318 mil mensagens). "Número
-   anterior" deve ler de lá ao rolar para cima? *Recomendo sim*, só admin, e não podar a Evolution antes.
-3. **Alerta do volume do Railway:** criar um token do projeto e pôr na Vercel? *Recomendo sim*; sem ele, o
-   volume segue conferido à mão.
+   anterior" deve ler de lá ao rolar para cima? **Sim**, só admin, e não podar a Evolution antes.
+3. **Alerta do volume do Railway:** **Sim**, com token de **PROJETO** (um projeto, ambiente production),
+   **nunca de conta**. O Agadir cria, guarda no cofre e põe direto na Vercel, como `RAILWAY_PROJECT_TOKEN`, quando
+   o código do alerta estiver pronto. Header `Project-Access-Token` (não `Authorization: Bearer`).
+   - A documentação do Railway **não diz que esse token é só de leitura**: tratar como capaz de alterar o
+     ambiente. O código só faz a consulta do volume, no servidor, e nunca escreve o token em log.
+   - **A confirmar:** se o token de projeto pode ler `volumeInstance.currentSizeMB`. Se não puder, o volume
+     segue conferido à mão; não trocar por token de conta.
 
 ## Teste do SQL
-35/35 num Postgres 17 local com dados fictícios: as quatro partes, reexecução, código de hoje e código novo
+42/42 num Postgres 17 local (7 deles no estado de produção: `whatsapp_instances` vazia, `conversations` sem política) com dados fictícios: as quatro partes, reexecução, código de hoje e código novo
 gravando entre as PARTES 1 e 2, várias trocas no mesmo dia, empresa sem troca, mensagem sem conversa ou sem
 data, etiquetas, grupo nos dois números, acesso de vendedor e admin, troca futura, evento atrasado, número
 que volta, recusas da PARTE 2 e o rollback das PARTES 1 e 2 (com outra empresa que trocou depois).

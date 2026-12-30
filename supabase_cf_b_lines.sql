@@ -88,14 +88,41 @@ select count(*) as sem_registro from (
 
 -- 0.7 EXPLAIN de hoje — lista do Chats (a tela baixa todas as mensagens de 7 dias)
 explain (analyze, buffers) select * from public.whatsapp_messages
- where instance_name = (select instance_name from public.whatsapp_instances order by created_at limit 1)
+ where instance_name = (select instance_name from public.whatsapp_messages order by timestamp desc nulls last limit 1)
    and timestamp >= extract(epoch from now() - interval '7 days')::bigint
  order by timestamp desc, id desc limit 1000;
 
 -- 0.8 EXPLAIN de hoje — GET /v1/conversations
 explain (analyze, buffers) select id, remote_jid, contact_id, state, state_since, state_by, updated_at from public.conversations
- where company_id = (select company_id from public.whatsapp_instances order by created_at limit 1)
+ where company_id = (select company_id from public.whatsapp_messages where company_id is not null order by timestamp desc nulls last limit 1)
  order by updated_at desc nulls last, id desc limit 20;
+
+-- 0.9 whatsapp_instances está vazia em produção (30/12), embora o código grave nela. O banco recusa
+--     (nunca entrou nada) ou a linha foi apagada? Colunas, regras, índices, gatilhos, permissões e
+--     contadores. Sem nenhum dado; do gatilho, só o nome e a função (os argumentos podem ter segredo).
+select 'coluna' as tipo, column_name::text as nome, data_type || case when is_nullable = 'NO' then ' NOT NULL' else '' end || coalesce(' default ' || column_default, '') as detalhe
+  from information_schema.columns where table_schema = 'public' and table_name = 'whatsapp_instances'
+union all select 'regra', conname::text, pg_get_constraintdef(oid) from pg_constraint where conrelid = 'public.whatsapp_instances'::regclass
+union all select 'indice', indexname::text, indexdef from pg_indexes where schemaname = 'public' and tablename = 'whatsapp_instances'
+union all select 'gatilho', tgname::text, tgfoid::regproc::text || ' (' || tgenabled::text || ')' from pg_trigger where tgrelid = 'public.whatsapp_instances'::regclass and not tgisinternal
+union all select 'permissao', 'service_role ' || p, has_table_privilege('service_role', 'public.whatsapp_instances', p)::text from unnest(array['SELECT','INSERT','UPDATE']) p
+union all select 'linhas', 'total', count(*)::text from public.whatsapp_instances
+union all select 'linhas', 'inseridas / alteradas / apagadas', n_tup_ins || ' / ' || n_tup_upd || ' / ' || n_tup_del from pg_stat_user_tables where relid = 'public.whatsapp_instances'::regclass
+ order by 1, 2;
+
+-- 0.10 Por que ~5 KB por mensagem: sobra de linhas apagadas, índices e colunas mais pesadas
+with m as (select * from public.whatsapp_messages)
+select 'tabela' as tipo, 'vivas / mortas / último autovacuum' as nome, n_live_tup || ' / ' || n_dead_tup || ' / ' || coalesce(last_autovacuum::text, 'nunca') as valor
+  from pg_stat_user_tables where relid = 'public.whatsapp_messages'::regclass
+union all select 'tabela', 'principal / tudo sem índices', pg_size_pretty(pg_relation_size('public.whatsapp_messages')) || ' / ' || pg_size_pretty(pg_table_size('public.whatsapp_messages'))
+union all select 'tabela', 'bytes médios de uma linha viva', round(avg(pg_column_size(m.*)))::text from m
+union all select 'indice', indexrelid::regclass::text, pg_size_pretty(pg_relation_size(indexrelid)) from pg_index where indrelid = 'public.whatsapp_messages'::regclass
+union all (select 'coluna', k.key, pg_size_pretty(sum(octet_length(k.value))) from m, jsonb_each_text(to_jsonb(m)) k where k.value is not null group by k.key order by sum(octet_length(k.value)) desc limit 8);
+
+-- 0.11 Empresas que existem de verdade (a 0.4 é contagem estimada)
+select left(c.id::text, 8) as empresa, left(to_jsonb(c)->>'created_at', 10) as criada_em, to_jsonb(c)->'features' as chaves,
+       (select count(*) from public.user_profiles u where u.company_id = c.id) as usuarios
+  from public.companies c order by 2;
 
 
 -- ============================================================================
@@ -124,15 +151,20 @@ alter table public.whatsapp_messages add column if not exists line_id uuid refer
 alter table public.whatsapp_groups   add column if not exists line_id uuid references public.whatsapp_lines(id) on delete set null;
 
 -- Uma linha por empresa que já tem WhatsApp. Tudo o que existe é dela: nenhuma mudança na tela.
+-- Parte dos dados, e não só de whatsapp_instances: em produção ela está vazia (0.9). O nome da
+-- instância é sempre flowmate-<empresa>.
 insert into public.whatsapp_lines (company_id, instance_name, phone)
-select i.company_id, i.instance_name,
+select e.id, coalesce(i.instance_name, 'flowmate-' || e.id),
        coalesce(nullif(regexp_replace(regexp_replace(coalesce(i.phone, ''), '[:@].*', ''), '\D', '', 'g'), ''),
                 (select case when n.status = 'connected' then n.new_phone else n.old_phone end   -- no meio de uma troca: ainda é o antigo
                    from public.whatsapp_number_changes n
-                  where n.company_id = i.company_id and n.status <> 'failed' order by n.requested_at desc limit 1))
-  from public.whatsapp_instances i
- where i.company_id is not null
-   and not exists (select 1 from public.whatsapp_lines l where l.company_id = i.company_id);
+                  where n.company_id = e.id and n.status <> 'failed' order by n.requested_at desc limit 1))
+  from public.companies e
+  left join public.whatsapp_instances i on i.company_id = e.id
+ where e.id in (select company_id from public.whatsapp_messages union select company_id from public.conversations
+                union select company_id from public.whatsapp_groups union select company_id from public.whatsapp_number_changes
+                union select company_id from public.whatsapp_instances)
+   and not exists (select 1 from public.whatsapp_lines l where l.company_id = e.id);
 
 update public.conversations c     set line_id = l.id from public.whatsapp_lines l where l.company_id = c.company_id and l.ended_at is null and l.is_primary and c.line_id is null;
 update public.whatsapp_messages m set line_id = l.id from public.whatsapp_lines l where l.company_id = m.company_id and l.ended_at is null and l.is_primary and m.line_id is null;
@@ -269,7 +301,9 @@ commit;
 -- 1.9 Conferência da PARTE 1. Esperado: os três "sem_linha" = 0 e linhas = empresas com WhatsApp.
 --     linhas_sem_numero > 0: me avise ANTES do código novo (a linha adotaria o próximo número).
 select (select count(*) from public.whatsapp_lines) as linhas,
-       (select count(*) from public.whatsapp_instances where company_id is not null) as empresas_com_whatsapp,
+       (select count(*) from public.companies where id in (select company_id from public.whatsapp_messages union select company_id from public.conversations
+          union select company_id from public.whatsapp_groups union select company_id from public.whatsapp_number_changes
+          union select company_id from public.whatsapp_instances)) as empresas_com_whatsapp,
        (select count(*) from public.conversations where line_id is null)     as conversas_sem_linha,
        (select count(*) from public.whatsapp_messages where line_id is null) as mensagens_sem_linha,
        (select count(*) from public.whatsapp_groups where line_id is null)   as grupos_sem_linha,
