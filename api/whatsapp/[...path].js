@@ -7,6 +7,7 @@ import { acceptWebhook, applyConnectionUpdate, handleIncomingMessageLegacy, proc
 import { runReconcile } from '../_lib/reconcile.js';
 import { lineHealth, probe, evaluateAlerts } from '../_lib/health.js';
 import { retentionOn, runRetention } from '../_lib/retention.js';
+import { coldOn, runColdArchive } from '../_lib/coldArchive.js';
 import { debug } from '../_lib/log.js';
 import { saveInstance, statusFromEvolution } from '../_lib/instances.js';
 import { changeNumber, numberChangeInfo, currentNumberSince, currentPhone, recordNumberConnected } from '../_lib/numberChange.js';
@@ -954,8 +955,14 @@ async function handleJobs(req, res) {
     try { retention = await runRetention(db, { deadline: Math.min(Date.now() + 1_500, t0 + 9_000) }); }
     catch (e) { retention = { error: String(e?.message || e).slice(0, 200) }; }
   }
-  console.log(`[jobs] inbound=${JSON.stringify(inbound)} reconcile=${JSON.stringify(reconcile)} outbound=${JSON.stringify(outbound)} alerts=${JSON.stringify(alerts)}${retention ? ` retention=${JSON.stringify(retention)}` : ''} em ${Date.now() - t0}ms`);
-  return res.status(200).json({ ok: true, inbound, outbound, reconcile, alerts, ...(retention ? { retention } : {}) });
+  // Camada fria (COLD_ARCHIVE=on; desligada): copia números arquivados há muito tempo, em pedaços.
+  let cold = null;
+  if (coldOn() && Date.now() < t0 + 8_500) {
+    try { cold = await runColdArchive(db, { deadline: Math.min(Date.now() + 1_500, t0 + 9_000) }); }
+    catch (e) { cold = { error: String(e?.message || e).slice(0, 200) }; }
+  }
+  console.log(`[jobs] inbound=${JSON.stringify(inbound)} reconcile=${JSON.stringify(reconcile)} outbound=${JSON.stringify(outbound)} alerts=${JSON.stringify(alerts)}${retention ? ` retention=${JSON.stringify(retention)}` : ''}${cold ? ` cold=${JSON.stringify(cold)}` : ''} em ${Date.now() - t0}ms`);
+  return res.status(200).json({ ok: true, inbound, outbound, reconcile, alerts, ...(retention ? { retention } : {}), ...(cold ? { cold } : {}) });
 }
 
 // ─── health (CF-A, A5) ───────────────────────────────────────────────────────

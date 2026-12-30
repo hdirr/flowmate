@@ -1,5 +1,6 @@
 import { instanceNameFor } from './db.js';
 import { activeLine, onLine } from './lines.js';
+import { measureDisks, diskState, diskDetail, DISK_HIGH, DISK_CRITICAL } from './disk.js';
 // CF-A · A5 — Saúde e alertas (PLANO-CONFIABILIDADE.md).
 //
 // - lineHealth: saúde da linha de UMA empresa (tela de saúde do admin; chave `health`).
@@ -9,10 +10,10 @@ import { activeLine, onLine } from './lines.js';
 //   assunto) e avisa por e-mail os recém-abertos.
 //     · alertas de LINHA só para empresas com a chave `health_alerts`;
 //     · line_silent: linha "connected" que parou de receber (ver evaluateSilence);
-//     · alertas de INFRA (Evolution fora) só com a variável OPS_ALERTS=on.
+//     · alertas de INFRA (Evolution fora; disco do Supabase e do Railway a 70% e 85%, disk.js) só com
+//       a variável OPS_ALERTS=on.
 //   Sem RESEND_API_KEY / OPS_ALERT_EMAIL, o alerta é gravado e fica sem aviso (notified_at nulo).
-// - Disco da Evolution: a Evolution não expõe. Fica de fora até haver token da API do Railway
-//   (a confirmar) — ver o relatório CF-A5.
+// - Disco da Evolution: ela não informa; vem do Railway, com RAILWAY_PROJECT_TOKEN (sem ele, não mede).
 
 export const LINE_DOWN_AFTER_MS = 5 * 60_000;      // desconectada há mais de 5 min
 export const WRITE_FAILING_MIN = 3;                // eventos 'failed' com 3+ tentativas
@@ -96,7 +97,7 @@ export async function probe(db, evoFetch) {
 // ── alertas ──────────────────────────────────────────────────────────────────
 
 // Abre (ou renova) um alerta. Índice parcial único → insert e, no 23505, só atualiza last_seen.
-async function openAlert(db, { companyId, kind, subject, detail }) {
+export async function openAlert(db, { companyId, kind, subject, detail }) {
   const { error } = await db.from('ops_alerts').insert({ company_id: companyId, kind, subject, detail });
   if (!error) return { opened: true };
   if (error.code !== '23505') throw new Error(`ops_alerts: ${error.message}`);
@@ -108,7 +109,7 @@ async function openAlert(db, { companyId, kind, subject, detail }) {
   return { opened: false };
 }
 
-async function resolveAlert(db, { companyId, kind, subject }) {
+export async function resolveAlert(db, { companyId, kind, subject }) {
   let q = db.from('ops_alerts').update({ resolved_at: new Date().toISOString() })
     .eq('kind', kind).eq('subject', subject).is('resolved_at', null);
   q = companyId ? q.eq('company_id', companyId) : q.is('company_id', null);
@@ -139,7 +140,9 @@ const ALERT_TEXT = {
   write_failing: 'Mensagens recebidas não estão sendo gravadas',
   dead_events: 'Eventos na fila de mortos',
   evolution_down: 'Evolution API fora do ar',
-  disk_high: 'Disco da Evolution acima de 70%',
+  disk_high: 'Disco acima de 70%',
+  disk_critical: 'Disco acima de 85%',
+  cold_archive_failed: 'Arquivo frio: a cópia de um número antigo falhou',
 };
 
 // Resend (https://resend.com). Sem as variáveis → não envia (false).
@@ -284,15 +287,38 @@ export async function evaluateSilence(db, { companyId, instanceName, evoFetch, n
 // Uma rodada de alertas. Devolve um resumo. evoFetch/sendEmail injetáveis.
 // deadline: depois dele, o diagnóstico do line_silent não consulta a Evolution (o aviso por e-mail,
 // no fim, não pode ficar sem tempo).
-export async function evaluateAlerts(db, { evoFetch, sendEmail, now = Date.now(), infraOn = process.env.OPS_ALERTS === 'on', deadline = Date.now() + 5_000 } = {}) {
+export async function evaluateAlerts(db, { evoFetch, sendEmail, now = Date.now(), infraOn = process.env.OPS_ALERTS === 'on', diskOpts = {}, deadline = Date.now() + 5_000 } = {}) {
   const summary = { checked: 0, opened: 0 };
   const touch = async (cond, a) => {
     if (cond) { const r = await openAlert(db, a); if (r.opened) summary.opened++; }
     else await resolveAlert(db, a);
   };
 
-  if (infraOn && evoFetch) {
-    const evo = await evolutionUp(evoFetch);
+  // Uma medição a cada 15 min. A que falhou não abre nem fecha o alerta dela.
+  const evoCheck = infraOn && evoFetch ? evolutionUp(evoFetch) : null;   // ao mesmo tempo: o prazo do job é curto
+  if (infraOn) {
+    try {
+      const m = await measureDisks(db, { now, deadline, ...diskOpts });
+      for (const d of m?.disks || []) {
+        if (d.pct === null) continue;   // sem medida: o alerta fica como está
+        for (const [kind, limit] of [['disk_high', DISK_HIGH], ['disk_critical', DISK_CRITICAL]]) {
+          const state = diskState(d.pct, limit);
+          if (state !== null) await touch(state, { companyId: null, kind, subject: d.subject, detail: diskDetail(d) });
+        }
+      }
+      // Volume que não existe mais (ou token retirado): sem isto o alerta dele ficaria aberto para sempre.
+      if (m?.railwayRead) {
+        const { data: open } = await db.from('ops_alerts').select('kind, subject').in('kind', ['disk_high', 'disk_critical'])
+          .like('subject', 'railway:%').is('company_id', null).is('resolved_at', null);
+        for (const a of open || []) if (!m.disks.some(d => d.subject === a.subject)) await resolveAlert(db, { companyId: null, ...a });
+      }
+      if (m) summary.disks = m.disks.map(d => `${d.subject.split(':')[0]} ${d.pct === null ? '?' : `${Math.round(d.pct)}%`}`);
+      if (m?.errors.length) summary.disk_errors = m.errors.length;
+    } catch (e) { console.error(`[alerts] disco não avaliado: ${e?.message || e}`); }
+  }
+
+  if (evoCheck) {
+    const evo = await evoCheck;
     await touch(!evo.ok, { companyId: null, kind: 'evolution_down', subject: 'evolution',
       detail: evo.timeout ? 'sem resposta em 5 s' : `status ${evo.status}` });
   }

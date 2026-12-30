@@ -2,8 +2,9 @@
 
 > **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 e 1 rodadas**). PARTE 1 e 1.9
 > em 30/12: 1 linha, nada sem linha, nenhuma sem número. **Código da linha escrito** (`api/_lib/lines.js`, `src/lib/lines.js`):
-> funciona antes e depois da PARTE 2. **Com ele no ar: rodar a PARTE 1 de novo, conferir a 1.9 (`sem_linha` = 0), PARTE 2 e
-> PARTE 3, em horário parado.** Falta a camada fria e o alerta de disco. Decisões respondidas em 30/12 (fim do documento).
+> funciona antes e depois da PARTE 2. **No ar (`011e125`) e PARTES 1, 2 e 3 rodadas pelo
+> Agadir em 30/12.** Conferido pela `/v1`: 4 conversas no número atual, 302 arquivadas, nenhuma sem linha nem em linha
+> trocada. Alerta de disco (`disk.js`) e camada fria (`coldArchive.js`) escritos, os dois **desligados**. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -96,6 +97,19 @@ novidades do Chats trata o id como número e nunca encontra nada.
 3. **Frio (pronto, desligado):** exporta para o bucket **privado** `line-archive`, um pacote por linha
    (partes comprimidas + manifesto com contagem e soma de verificação), relê e confere, e só então apaga
    em lotes pequenos. `line_exports` guarda cada passo. Sem `verified`, não apaga.
+   - **Duas chaves na Vercel:** `COLD_ARCHIVE=on` copia e confere, sem apagar nada; `COLD_ARCHIVE_PURGE=on` apaga, e
+     não vale sem a primeira. Prazo por empresa: `features.archive_months` (padrão 6).
+   - **Só saem mensagens**, e só as que estão numa parte com a soma do manifesto e continuam iguais no banco na hora
+     de apagar. Conversas, etiquetas e grupos são copiados, mas ficam no banco.
+   - `verified` só depois de reler todas as partes e a contagem bater com a do banco.
+   - Diferença em qualquer conferência → `failed` + alerta `cold_archive_failed`, a exclusão para, e nova cópia só 24 h
+     depois. Falha de rede → continua de onde parou.
+   - **Nunca apagar a pasta de uma exportação, nem `failed`:** se a exclusão já tinha começado, é a única cópia do que saiu.
+   - **Antes de ligar a exclusão:** ensaio só com `COLD_ARCHIVE=on` no bucket real (nunca testado), e uma função SQL que
+     trave a linha, confira e apague na mesma transação. Hoje, se o número voltar entre as duas consultas, sai do banco
+     um lote de até 100 mensagens (que está no arquivo).
+   - Depois de apagada, a linha (`cold_at`) sai do filtro "Número anterior". **Não há tela para reabrir o arquivo**; a
+     mídia do bucket `whatsapp-media` não é copiada nem apagada.
 
 ## Proteção até a linha existir (deploy pequeno, 2026-12-30, sem SQL)
 **Problema:** a importação de conversas rodava sozinha a cada 10 min com o Chats aberto por um admin (o id da
@@ -122,10 +136,14 @@ prazo da rodada acabar.
 **Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
 
 ## Proteção do disco
-- **Supabase:** `database_size_bytes()` a cada rodada do job. 70 % → alerta; 85 % → alerta crítico e a
-  camada fria antecipa, da linha mais antiga para a mais nova (sempre com o arquivo conferido).
-- **Evolution:** ela não informa o disco. Precisa de um token do Railway (decisão 3).
-- Tudo depende do agendador (`JOBS_SECRET` + PARTE 7 da CF-A).
+- **Supabase:** `database_size_bytes()` a cada 15 min, sobre `SUPABASE_DB_LIMIT_MB` (padrão 500). 70 % → alerta
+  `disk_high`; 85 % → `disk_critical` e a camada fria, se ligada, antecipa a linha mais antiga. Com a exclusão ligada, **no máximo uma por
+  semana**: apagar não encolhe o arquivo do Postgres, só libera espaço dentro dele, e a medida continua alta. Fecha 3
+  pontos abaixo do limite.
+- **Evolution:** ela não informa o disco. Vem do Railway (`RAILWAY_PROJECT_TOKEN`, decisão 3): volumes do ambiente do
+  token, com os mesmos dois níveis. Sem o token, não mede. Falha ao medir não abre nem fecha alerta.
+- **Para funcionar:** `OPS_ALERTS=on`, o agendador (`JOBS_SECRET` + PARTE 7 da CF-A) e, para o e-mail,
+  `RESEND_API_KEY` e `OPS_ALERT_EMAIL`. Sem os dois últimos, o alerta só fica gravado em `ops_alerts`.
 
 ## Estimativas
 Base: ~800 mensagens/dia nesta linha (34 grupos incluídos) e ~720 bytes por mensagem com os índices novos
@@ -166,7 +184,8 @@ ao CRM as conversas criadas a partir de mensagens importadas (elas nascem sem co
    o código do alerta estiver pronto. Header `Project-Access-Token` (não `Authorization: Bearer`).
    - A documentação do Railway **não diz que esse token é só de leitura**: tratar como capaz de alterar o
      ambiente. O código só faz a consulta do volume, no servidor, e nunca escreve o token em log.
-   - **A confirmar:** se o token de projeto pode ler `volumeInstance.currentSizeMB`. Se não puder, o volume
+   - Os campos `currentSizeMB` e `sizeMB` existem no esquema público (conferido em 30/12).
+   - **A confirmar, só com o token real:** se o token de projeto pode ler `volumeInstance.currentSizeMB`. Se não puder, o volume
      segue conferido à mão; não trocar por token de conta.
 
 ## Teste do SQL
