@@ -114,7 +114,7 @@ commit;
 --   whatsapp_messages
 --       -> SELECT: mesma empresa (somente leitura p/ cliente)
 --   whatsapp_instances
---       -> company_own (ALL, mesma empresa)
+--       -> company_own (ALL, mesma empresa)  [sai em supabase_whatsapp_instances_unique.sql, 2026-12-30]
 --   conversations, pending_signups
 --       -> SEM política (só service_role via API) — correto e seguro
 -- ============================================================================

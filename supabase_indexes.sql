@@ -72,6 +72,7 @@ create index if not exists idx_user_profiles_company
   on public.user_profiles (company_id);
 
 -- ============================================================================
+-- CORREÇÃO (2026-12-30): whatsapp_instances NÃO tinha; ver supabase_whatsapp_instances_unique.sql.
 -- NOTA: company_integrations e whatsapp_instances já têm índice único em
 --   company_id (vem do onConflict='company_id' dos upserts) — não precisam aqui.
 --

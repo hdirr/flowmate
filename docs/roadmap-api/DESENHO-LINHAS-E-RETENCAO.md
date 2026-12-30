@@ -1,7 +1,7 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
-> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **só a PARTE 0 rodada**). Nenhum
-> código da linha foi escrito ainda. PARTE 0 rodada em 30/12. Próximo passo: PARTE 1 (versão corrigida) e a 1.9. Decisões respondidas em 30/12 (fim do documento).
+> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 e 1 rodadas**). Nenhum
+> código da linha foi escrito ainda. PARTE 1 e 1.9 em 30/12: 1 linha, nada sem linha, nenhuma sem número. Próximo passo: o código da linha. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -83,8 +83,8 @@ novidades do Chats trata o id como número e nunca encontra nada.
   silenciosa não disparam**, mesmo com as chaves ligadas. Correção em duas partes: o código (erro no log; `/status`
   segue a Evolution em vez do último estado gravado) e depois `supabase_whatsapp_instances_unique.sql`.
   A PARTE 1 não depende disso: parte das empresas com dados de WhatsApp.
-  Antes de ligar `reconcile`: corrigir a repetição da última janela e conferir se a política `company_own` ainda
-  existe nessa tabela (consulta 1b do SQL). A reconciliação e os alertas já montam o nome da instância pelo id da empresa.
+  Antes de ligar `reconcile`: corrigir a repetição da última janela e fechar a política `company_own`, que ainda
+  existe em produção e deixa um usuário logado alterar o registro da própria empresa (consulta 2 do mesmo SQL). A reconciliação e os alertas já montam o nome da instância pelo id da empresa.
 - **`conversations` sem política: intencional** (`supabase_rls.sql`, seção 6): só o servidor lê. A lista nova do
   Chats vai pelo servidor, sem abrir a tabela. A política da PARTE 1 é restritiva e não libera nada.
 
