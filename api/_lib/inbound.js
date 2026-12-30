@@ -3,6 +3,7 @@ import { dispatchWebhook } from './webhooks.js';
 import { isFeatureOn } from './features.js';
 import { labelsOfConversations } from './labels.js';
 import { recordNumberConnected } from './numberChange.js';
+import { saveInstance } from './instances.js';
 import { parseMessage } from './whatsappParse.js';
 import { matchEcho } from './outbound.js';
 import { debug } from './log.js';
@@ -33,12 +34,12 @@ export async function applyConnectionUpdate(db, { companyId, instanceName, body 
   const state = body?.data?.state;
   const phone = body?.data?.wuid?.replace('@s.whatsapp.net', '') || null;
   if (!companyId) return;
-  const { error } = await db.from('whatsapp_instances').upsert({
+  const { error } = await saveInstance(db, {
     company_id: companyId,
     instance_name: instanceName,
     status: state === 'open' ? 'connected' : 'disconnected',
     phone,
-  }, { onConflict: 'company_id' });
+  });
   // Troca de número pela tela: completa o registro com o número que entrou.
   if (state === 'open' && phone) await recordNumberConnected(db, { companyId, phone });
   return { error };

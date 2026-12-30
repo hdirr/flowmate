@@ -8,6 +8,7 @@ import { runReconcile } from '../_lib/reconcile.js';
 import { lineHealth, probe, evaluateAlerts } from '../_lib/health.js';
 import { retentionOn, runRetention } from '../_lib/retention.js';
 import { debug } from '../_lib/log.js';
+import { saveInstance, statusFromEvolution } from '../_lib/instances.js';
 import { changeNumber, numberChangeInfo, currentNumberSince } from '../_lib/numberChange.js';
 import crypto from 'crypto';
 
@@ -111,20 +112,12 @@ async function handleConnect(req, res) {
   const state = stateRes.json?.instance?.state || stateRes.json?.state;
   if (stateRes.ok && state === 'open') {
     // Já conectado — atualiza banco e retorna status
-    await admin.from('whatsapp_instances').upsert({
-      company_id: profile.company_id,
-      instance_name: instanceName,
-      status: 'connected',
-    }, { onConflict: 'company_id' });
+    await saveInstance(admin, { company_id: profile.company_id, instance_name: instanceName, status: 'connected' });
     return res.status(200).json({ connected: true, instanceName });
   }
 
-  // Salva instância como desconectada
-  await admin.from('whatsapp_instances').upsert({
-    company_id: profile.company_id,
-    instance_name: instanceName,
-    status: 'disconnected',
-  }, { onConflict: 'company_id' });
+  // Salva instância como desconectada (sem resposta da Evolution, não dá para saber: não grava)
+  if (statusFromEvolution(stateRes.status, stateRes.json) === 'disconnected') await saveInstance(admin, { company_id: profile.company_id, instance_name: instanceName, status: 'disconnected' });
 
   // Pega QR code, com auto-recuperação: se a instância não existe (estado
   // corrompido/removida) o connect responde 404/erro — recria e tenta de novo.
@@ -261,60 +254,33 @@ async function handleStatus(req, res) {
 
   const instanceName = `flowmate-${profile.company_id}`;
 
-  // Cache quente: usa updated_at da tabela (mantido pelo trigger). Se a coluna
-  // ainda não existir (migração não rodada), cai no caminho Evolution abaixo.
-  let status = 'disconnected';
-  let phone = null;
-  let cacheAge = Infinity;
+  // Último estado gravado (updated_at mantido pelo trigger). Erro de leitura = sem cache.
+  const { data: inst } = await admin
+    .from('whatsapp_instances')
+    .select('status, phone, updated_at')
+    .eq('company_id', profile.company_id)
+    .maybeSingle();
+  let status = inst?.status || 'disconnected';
+  const phone = inst?.phone || null;
+  const cacheAge = inst?.updated_at ? Date.now() - new Date(inst.updated_at).getTime() : Infinity;
 
-  try {
-    const { data: inst } = await admin
-      .from('whatsapp_instances')
-      .select('status, phone, updated_at')
-      .eq('company_id', profile.company_id)
-      .single();
-    status = inst?.status || 'disconnected';
-    phone = inst?.phone || null;
-    if (inst?.updated_at) cacheAge = Date.now() - new Date(inst.updated_at).getTime();
-  } catch {
-    // coluna updated_at ainda não existe — sem cache
-  }
-
-  // Cache quente (<45s): responde na hora sem bater na Evolution — abrir a aba
-  // Chats não fica mais na mão do Railway (que pode estar frio/sonolento).
-  if (cacheAge < 45_000) {
+  // Cache quente (<45s): responde na hora sem bater na Evolution. Só para "conectado": quem está
+  // esperando o QR precisa ver a conexão assim que ela acontece.
+  if (status === 'connected' && cacheAge < 45_000) {
     return res.status(200).json({ status, phone, instanceName });
   }
 
-  // Cache frio: consulta a Evolution (que atualiza o banco via webhook também).
-  const stateRes = await fetch(`${EVOLUTION_URL}/instance/connectionState/${instanceName}`, {
+  // Cache frio: quem manda é a Evolution. Sem resposta dela, fica o último estado conhecido.
+  const live = await fetch(`${EVOLUTION_URL}/instance/connectionState/${instanceName}`, {
     headers: { 'apikey': EVOLUTION_KEY },
-  }).catch(() => null);
+  }).then(async r => statusFromEvolution(r.status, await r.json().catch(() => null))).catch(() => null);
 
-  if (stateRes?.ok) {
-    const stateData = await stateRes.json();
-    const state = stateData?.instance?.state || stateData?.state;
-    if (state === 'open') {
-      status = 'connected';
-    }
+  // Quem nunca conectou não ganha registro só por abrir a tela. O telefone não entra aqui: quem
+  // sabe dele é o evento de conexão.
+  if (live === 'connected' || (live && inst)) {
+    await saveInstance(admin, { company_id: profile.company_id, instance_name: instanceName, status: live });
   }
-
-  // Busca phone do banco
-  const { data: instance } = await admin
-    .from('whatsapp_instances')
-    .select('phone')
-    .eq('company_id', profile.company_id)
-    .single();
-
-  phone = instance?.phone || phone;
-
-  // Atualiza status no banco
-  await admin.from('whatsapp_instances').upsert({
-    company_id: profile.company_id,
-    instance_name: instanceName,
-    status,
-    phone,
-  }, { onConflict: 'company_id' });
+  if (live) status = live;
 
   return res.status(200).json({ status, phone, instanceName });
 }

@@ -1,6 +1,7 @@
 import { getOrCreateConversation } from './conversations.js';
 import { parseMessage } from './whatsappParse.js';
 import { currentNumberSince } from './numberChange.js';
+import { instanceNameFor } from './db.js';
 
 // CF-A · A4 — Reconciliação por linha (chave `reconcile` por empresa).
 // A cada execução do processador (/api/whatsapp/jobs), para cada empresa com a chave ligada e
@@ -143,11 +144,13 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
   if (error) return { error: error.message };
   const out = [];
   for (const c of comps || []) {
-    const { data: inst } = await db.from('whatsapp_instances').select('instance_name, status')
+    // O nome vem do id da empresa, nunca da tabela: um nome trocado ali puxaria mensagens de outra.
+    const instanceName = instanceNameFor(c.id);
+    const { data: inst } = await db.from('whatsapp_instances').select('status')
       .eq('company_id', c.id).maybeSingle();
     if (!inst || inst.status !== 'connected') { out.push({ company: c.id, skipped: 'desconectada' }); continue; }
     const { data: st, error: stErr } = await db.from('line_sync_state').select('*')
-      .eq('company_id', c.id).eq('instance_name', inst.instance_name).maybeSingle();
+      .eq('company_id', c.id).eq('instance_name', instanceName).maybeSingle();
     // Sem o marcador não dá para saber de onde seguir: pula a linha nesta rodada.
     if (stErr) { out.push({ company: c.id, error: `marcador ilegível: ${stErr.message}` }); continue; }
     let since;
@@ -159,7 +162,7 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
       const w = nextWindow(until, nowS, since);
       if (!w) break;
       try {
-        const r = await reconcileWindow(db, evo, { companyId: c.id, instanceName: inst.instance_name, ...w, deadline });
+        const r = await reconcileWindow(db, evo, { companyId: c.id, instanceName, ...w, deadline });
         recovered += r.recovered; occupied += r.occupied || 0;
         if (!r.complete) break;
         until = w.to; windows++;
@@ -167,7 +170,7 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
     }
     const nowIso = new Date().toISOString();
     const { error: upErr } = await db.from('line_sync_state').upsert({
-      company_id: c.id, instance_name: inst.instance_name,
+      company_id: c.id, instance_name: instanceName,
       reconciled_until: until, last_run_at: nowIso,
       ...(lastError ? { last_error: lastError } : { last_ok_at: nowIso, last_error: null }),
       last_recovered: recovered,

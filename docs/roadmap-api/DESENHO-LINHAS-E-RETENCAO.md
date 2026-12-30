@@ -1,7 +1,7 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
 > **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **só a PARTE 0 rodada**). Nenhum
-> código da linha foi escrito ainda. PARTE 0 rodada em 30/12 (0.1 a 0.6b). Próximo passo: PARTE 1 **na versão corrigida** e as consultas 0.9 a 0.11. Decisões respondidas em 30/12 (fim do documento).
+> código da linha foi escrito ainda. PARTE 0 rodada em 30/12. Próximo passo: PARTE 1 (versão corrigida) e a 1.9. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -71,13 +71,20 @@ novidades do Chats trata o id como número e nunca encontra nada.
 | 0.3 mensagens | 7.249 do antigo, 22 do novo; 303 conversas (4 com mensagem do novo); 41 grupos |
 | 0.4 e 0.5 tamanho | mensagens: 22 MB + 15 MB de índices (**~5,3 KB por mensagem**); banco 51 MB; ~802 mensagens/dia |
 | 0.6 e 0.6b | chaves únicas como previsto; 0 conversas sem registro |
-| 0.7 e 0.8 | não mediram: usavam `whatsapp_instances`, que está **vazia**. Corrigidas |
+| 0.7 Chats hoje | 447 blocos e ~4 ms **por página de mil** mensagens; a tela baixa todas as páginas dos 7 dias |
+| 0.8 `/v1/conversations` hoje | lê a tabela inteira: 12 blocos, ~0,3 ms (pequeno porque são 303 conversas; cresce com elas) |
+| 0.9 `whatsapp_instances` | sem chave única em `company_id`; 0 linhas |
+| 0.10 peso das mensagens | 7.273 vivas, 1.209 mortas; linha viva de 305 bytes |
+| 0.11 empresas | 2: a do Agadir e a IVE (sem mensagens, nenhuma chave ligada) |
 
-- **`whatsapp_instances` vazia:** o código grava nela em `/connect`, `/status` e no evento de conexão, mas ignora o
-  erro. O provável é o banco recusar sem ninguém ver (a outra hipótese é a linha ter sido apagada); a 0.9 separa as duas. A tela funciona porque pergunta o estado à Evolution.
-  **Sem ela, a reconciliação pula a empresa e os alertas de linha caída e de linha silenciosa não disparam**,
-  mesmo com as chaves ligadas. A PARTE 1 antiga não criaria nenhuma linha; a corrigida parte das empresas com
-  dados de WhatsApp.
+- **`whatsapp_instances` vazia, causa confirmada:** o código grava com upsert por `company_id`, a coluna não tem chave
+  única e o Postgres recusa sempre (`42P10`, reproduzido localmente); o erro era ignorado. A tela funciona porque
+  pergunta o estado à Evolution. **Sem a tabela, a reconciliação pula a empresa e os alertas de linha caída e
+  silenciosa não disparam**, mesmo com as chaves ligadas. Correção em duas partes: o código (erro no log; `/status`
+  segue a Evolution em vez do último estado gravado) e depois `supabase_whatsapp_instances_unique.sql`.
+  A PARTE 1 não depende disso: parte das empresas com dados de WhatsApp.
+  Antes de ligar `reconcile`: corrigir a repetição da última janela e conferir se a política `company_own` ainda
+  existe nessa tabela (consulta 1b do SQL). A reconciliação e os alertas já montam o nome da instância pelo id da empresa.
 - **`conversations` sem política: intencional** (`supabase_rls.sql`, seção 6): só o servidor lê. A lista nova do
   Chats vai pelo servidor, sem abrir a tabela. A política da PARTE 1 é restritiva e não libera nada.
 
@@ -107,7 +114,7 @@ Configurações → WhatsApp a linha "Última troca", ou na consulta 0.1.
 **O que ainda não resolve:** o que já está misturado na tela continua misturado, e rolar uma conversa para cima
 (ou abrir uma sem mensagens recentes) ainda busca na Evolution mensagens do número antigo, só para exibir. Isso é
 das PARTES 1 e 2 e do código novo.
-**Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce ~24 MB por mês na estimativa, ou até ~125 MB no pior caso medido, até a política nova.
+**Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce até ~24 MB por mês, reusando antes o espaço livre da tabela (ver Estimativas), até a política nova.
 **Pendência antiga encontrada** (não mexi; está desligada): em dia, a reconciliação repete a última janela até o
 prazo da rodada acabar.
 **Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
@@ -122,9 +129,13 @@ prazo da rodada acabar.
 Base: ~800 mensagens/dia nesta linha (34 grupos incluídos) e ~720 bytes por mensagem com os índices novos
 (medido localmente; uso 1 KB por folga).
 
-> ⚠️ **A produção mediu ~5,3 KB por mensagem (30/12), 5 vezes a base desta tabela.** A 0.10 diz quanto é sobra de
-> linhas apagadas (some com manutenção) e quanto é conteúdo. Até lá, considere o pior caso: ~38 MB por linha em
-> 9 dias e ~125 MB por mês sem a limpeza por idade.
+**Conferido com a produção (0.10, 30/12):** a linha viva tem 305 bytes e o conteúdo todo soma ~2 MB. Com índices sem
+sobra dá ~0,75 KB por mensagem, então **a base de 1 KB desta tabela vale**. Os ~5,3 KB medidos são espaço de linhas
+já apagadas que o Postgres guarda para reusar, não crescimento.
+- **Sem a limpeza por idade** (situação atual): ~18 MB por mês de dados novos (24 MB com a folga). Primeiro eles ocupam
+  os ~19 MB já livres dentro da tabela (~60 mil mensagens, ~2 meses); os índices podem crescer antes.
+- **Recuperar o espaço** é opcional e só depois da PARTE 2, que regrava as mensagens: `vacuum full` levaria os
+  ~37 MB a ~6 MB, travando a tabela por alguns segundos. Com 51 MB de 500 MB, não há pressa.
 
 | Cenário por linha | Ocupa | Supabase grátis (500 MB) | Pro (8 GB) |
 | --- | --- | --- | --- |

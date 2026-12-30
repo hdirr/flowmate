@@ -1,3 +1,4 @@
+import { instanceNameFor } from './db.js';
 // CF-A · A5 — Saúde e alertas (PLANO-CONFIABILIDADE.md).
 //
 // - lineHealth: saúde da linha de UMA empresa (tela de saúde do admin; chave `health`).
@@ -58,7 +59,7 @@ export async function lineHealth(db, companyId, { evoFetch, now = Date.now() } =
 
   const { data: sync } = inst
     ? await db.from('line_sync_state').select('reconciled_until, last_run_at, last_ok_at, last_recovered, recovered_total, last_error')
-        .eq('company_id', companyId).eq('instance_name', inst.instance_name).maybeSingle()
+        .eq('company_id', companyId).eq('instance_name', instanceNameFor(companyId)).maybeSingle()
     : { data: null };
 
   const { data: alerts } = await db.from('ops_alerts')
@@ -310,7 +311,7 @@ export async function evaluateAlerts(db, { evoFetch, sendEmail, now = Date.now()
         const { data: open, error: oErr } = await db.from('ops_alerts').select('detail, opened_at')
           .eq('company_id', c.id).eq('kind', 'line_silent').eq('subject', subject).is('resolved_at', null).maybeSingle();
         if (oErr) throw new Error(`ops_alerts: ${oErr.message}`);
-        const s = await evaluateSilence(db, { companyId: c.id, instanceName: inst.instance_name, evoFetch, now, open, deadline });
+        const s = await evaluateSilence(db, { companyId: c.id, instanceName: instanceNameFor(c.id), evoFetch, now, open, deadline });
         await touch(s.silent, { companyId: c.id, kind: 'line_silent', subject, detail: s.detail });
       } else if (now - since > LINE_DOWN_AFTER_MS) {
         await resolveAlert(db, { companyId: c.id, kind: 'line_silent', subject });
