@@ -1,10 +1,10 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
-> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 e 1 rodadas**). PARTE 1 e 1.9
+> **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **PARTES 0 a 3 rodadas**). PARTE 1 e 1.9
 > em 30/12: 1 linha, nada sem linha, nenhuma sem número. **Código da linha escrito** (`api/_lib/lines.js`, `src/lib/lines.js`):
 > funciona antes e depois da PARTE 2. **No ar (`011e125`) e PARTES 1, 2 e 3 rodadas pelo
-> Agadir em 30/12.** Conferido pela `/v1`: 4 conversas no número atual, 302 arquivadas, nenhuma sem linha nem em linha
-> trocada. Alerta de disco (`disk.js`) e camada fria (`coldArchive.js`) escritos, os dois **desligados**. Decisões respondidas em 30/12 (fim do documento).
+> Agadir em 30/12.** PARTE 3: número atual com 3 conversas, 1 grupo e 32 mensagens; arquivado
+> com 269 conversas, 40 grupos e 7.249 mensagens; as quatro conferências em 0; contatos 9, leads 9, notas 6. A `/v1` bate. Alerta de disco (`disk.js`) e camada fria (`coldArchive.js`) escritos, os dois **desligados**. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -80,7 +80,7 @@ novidades do Chats trata o id como número e nunca encontra nada.
 | 0.10 peso das mensagens | 7.273 vivas, 1.209 mortas; linha viva de 305 bytes |
 | 0.11 empresas | 2: a do Agadir e a IVE (sem mensagens, nenhuma chave ligada) |
 
-- **`whatsapp_instances` vazia, causa confirmada:** o código grava com upsert por `company_id`, a coluna não tem chave
+- **`whatsapp_instances` vazia, causa confirmada (RESOLVIDO em 30/12: SQL rodado, política fechada, chave criada, 1 registro):** o código grava com upsert por `company_id`, a coluna não tem chave
   única e o Postgres recusa sempre (`42P10`, reproduzido localmente); o erro era ignorado. A tela funciona porque
   pergunta o estado à Evolution. **Sem a tabela, a reconciliação pula a empresa e os alertas de linha caída e
   silenciosa não disparam**, mesmo com as chaves ligadas. Correção em duas partes: o código (erro no log; `/status`
@@ -142,7 +142,7 @@ prazo da rodada acabar.
   pontos abaixo do limite.
 - **Evolution:** ela não informa o disco. Vem do Railway (`RAILWAY_PROJECT_TOKEN`, decisão 3): volumes do ambiente do
   token, com os mesmos dois níveis. Sem o token, não mede. Falha ao medir não abre nem fecha alerta.
-- **Para funcionar:** `OPS_ALERTS=on`, o agendador (`JOBS_SECRET` + PARTE 7 da CF-A) e, para o e-mail,
+- **Para funcionar** (passo a passo em `relatorios/ROTEIRO-SESSAO-TUTOR-2.md`): `OPS_ALERTS=on`, o agendador (`JOBS_SECRET` + PARTE 7 da CF-A) e, para o e-mail,
   `RESEND_API_KEY` e `OPS_ALERT_EMAIL`. Sem os dois últimos, o alerta só fica gravado em `ops_alerts`.
 
 ## Estimativas

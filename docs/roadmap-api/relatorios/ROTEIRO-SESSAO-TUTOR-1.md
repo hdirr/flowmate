@@ -1,5 +1,7 @@
 # Roteiro — sessão com o tutor: janela 0 da Evolution + `JOBS_SECRET` + PARTE 7
 
+> **30/12/2026:** os blocos B e C foram substituídos pelo `ROTEIRO-SESSAO-TUTOR-2.md`. Aqui vale só o bloco A.
+
 Uma sessão só, nesta ordem. **Nenhum valor de segredo vai para o chat, o repo ou print**: só
 para o cofre e para os painéis. Horário de pouco movimento; celular da empresa à mão (pode pedir
 QR). Antes de cada passo, anote o valor **atual** no cofre (é o rollback).
