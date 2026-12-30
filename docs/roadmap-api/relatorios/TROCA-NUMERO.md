@@ -1,7 +1,10 @@
 # Trocar o número de WhatsApp pela tela
 
-**Status:** código pronto. O botão **só aparece depois de rodar `supabase_whatsapp_number_changes.sql`**
-(tabela do histórico). Sem ela, o servidor também recusa a troca: nunca se desconecta sem registrar.
+**Status:** no ar (`7487af1`) e **SQL rodado em produção** (ver "Produção"). O botão já aparece na tela.
+**Pendente:** o teste real da troca, quando o chip novo estiver ativo.
+
+O botão depende da tabela do histórico (`supabase_whatsapp_number_changes.sql`). Sem ela, ele não
+aparece e o servidor recusa a troca: nunca se desconecta sem registrar.
 
 ## O que faz
 Configurações → WhatsApp, conectado, só admin: **"Desconectar e conectar outro número"**.
@@ -67,8 +70,20 @@ volume acima de 70 %. A opção C faz sentido junto com multi-linha ou troca de 
 - `npm run build` ok.
 - **Não testado:** contra a Evolution real. O número de produção não foi desconectado.
 
+## Produção
+| Caso | Resultado |
+| --- | --- |
+| Deploy `7487af1` | confirmado pelo status do GitHub |
+| Smoke | **idêntico** |
+| `GET` e `POST /api/whatsapp/change-number` sem login | 401 |
+| SQL, PARTE 0 (rodado pelo Agadir) | `null` (a tabela não existia) |
+| SQL, PARTE 1 | sem erro |
+| SQL, PARTE 2 | rls `true`, políticas 0, colunas 11, linhas 0 (como esperado) |
+| Botão na tela (conferido pelo Agadir) | aparece |
+| Troca real do número | **pendente** (chip novo) |
+
 ## Roteiro (Agadir, com o chip novo ativo)
-1. Rodar o SQL (PARTES 0, 1 e 2) e recarregar Configurações → WhatsApp.
+1. ~~Rodar o SQL (PARTES 0, 1 e 2) e recarregar Configurações → WhatsApp.~~ Feito.
 2. Clicar no botão, confirmar e ler o QR com o celular do **número novo**.
 3. "Já escaneei": aparece conectado, com o número novo e a linha "Última troca".
 4. Mandar mensagem de outro celular para o número novo e responder pela tela.
