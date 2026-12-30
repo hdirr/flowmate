@@ -2,6 +2,7 @@ import { getOrCreateConversation, setConversationState, isKnownOutgoing, markTwi
 import { dispatchWebhook } from './webhooks.js';
 import { isFeatureOn } from './features.js';
 import { labelsOfConversations } from './labels.js';
+import { recordNumberConnected } from './numberChange.js';
 import { parseMessage } from './whatsappParse.js';
 import { matchEcho } from './outbound.js';
 import { debug } from './log.js';
@@ -38,6 +39,8 @@ export async function applyConnectionUpdate(db, { companyId, instanceName, body 
     status: state === 'open' ? 'connected' : 'disconnected',
     phone,
   }, { onConflict: 'company_id' });
+  // Troca de número pela tela: completa o registro com o número que entrou.
+  if (state === 'open' && phone) await recordNumberConnected(db, { companyId, phone });
   return { error };
 }
 

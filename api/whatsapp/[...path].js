@@ -8,6 +8,7 @@ import { runReconcile } from '../_lib/reconcile.js';
 import { lineHealth, probe, evaluateAlerts } from '../_lib/health.js';
 import { retentionOn, runRetention } from '../_lib/retention.js';
 import { debug } from '../_lib/log.js';
+import { changeNumber, numberChangeInfo } from '../_lib/numberChange.js';
 import crypto from 'crypto';
 
 // Catch-all do WhatsApp. Consolida connect/send/send-media/status/sync/webhook
@@ -24,11 +25,13 @@ const EVOLUTION_KEY = process.env.EVOLUTION_API_KEY;
 // Chamada à Evolution com log para diagnóstico. Em sucesso loga só o status;
 // em falha loga o corpo (sanitizado de segredos) — erro da Evolution vira
 // causa visível nos logs do Vercel em vez de black box.
-async function evo(path, { method = 'GET', body } = {}) {
+// timeoutMs opcional: estourou → o mesmo retorno de rede indisponível.
+async function evo(path, { method = 'GET', body, timeoutMs } = {}) {
   const res = await fetch(`${EVOLUTION_URL}${path}`, {
     method,
     headers: { 'Content-Type': 'application/json', 'apikey': EVOLUTION_KEY },
     body: body ? JSON.stringify(body) : undefined,
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
   }).catch(() => null);
   if (!res) return { ok: false, status: 0, text: 'rede indisponível', json: null };
   const text = await res.text();
@@ -147,12 +150,39 @@ async function handleConnect(req, res) {
     await ensureInstance();
     attempt = await fetchQr();
   }
+  // Troca de número: logo depois do logout a Evolution pode devolver o QR antigo que ficou em
+  // memória (ou nenhum). Pede de novo: com a conexão já aberta, vem o QR atual.
+  if (req.body?.fresh === true) {
+    await new Promise(resolve => setTimeout(resolve, 1_500));
+    const again = await fetchQr();
+    if (again.qr) attempt = again;
+  }
 
   if (!attempt.qr) {
     return res.status(400).json({ error: `Sem QR na resposta da API: ${attempt.raw || 'resposta vazia'}` });
   }
 
   return res.status(200).json({ qr: attempt.qr, instanceName });
+}
+
+// ─── change-number ──────────────────────────────────────────────────────────
+// GET  → { available, last } (a tela só mostra o botão com available)
+// POST → desconecta o número atual (logout). O QR do novo vem pelo /connect em seguida.
+async function handleChangeNumber(req, res) {
+  if (req.method !== 'GET' && req.method !== 'POST') return res.status(405).end();
+  const who = await resolveUser(req.headers.authorization);
+  if (!who) return res.status(401).json({ error: 'Unauthorized' });
+  const db = adminClient();
+  const { data: prof } = await db.from('user_profiles').select('role').eq('id', who.userId).eq('company_id', who.companyId).maybeSingle();
+  if (prof?.role !== 'admin') return res.status(403).json({ error: 'Sem permissão', message: 'Só o admin troca o número.' });
+  try {
+    if (req.method === 'GET') return res.status(200).json(await numberChangeInfo(db, who.companyId));
+    const r = await changeNumber(db, evo, { companyId: who.companyId, instanceName: instanceNameFor(who.companyId), userId: who.userId });
+    return res.status(r.status).json(r.body);
+  } catch (e) {
+    console.error('[number-change] falhou:', e?.message || e);
+    return res.status(500).json({ error: 'internal_error', message: 'Erro ao trocar o número. Clique em atualizar para ver a situação.' });
+  }
 }
 
 // ─── send ───────────────────────────────────────────────────────────────────
@@ -902,6 +932,7 @@ export default async function handler(req, res) {
 
   const routes = {
     'connect': handleConnect,
+    'change-number': handleChangeNumber,
     'send': handleSend,
     'send-media': handleSendMedia,
     'status': handleStatus,

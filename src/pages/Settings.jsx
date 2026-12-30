@@ -54,6 +54,10 @@ export default function Settings() {
   const [waQr, setWaQr] = useState(null);
   const [waLoading, setWaLoading] = useState(false);
   const [waError, setWaError] = useState(null);
+  const [waQrExpired, setWaQrExpired] = useState(false);
+  // Troca de número: null | { available, last }. waChanging = aguardando o QR do número novo.
+  const [waChange, setWaChange] = useState(null);
+  const [waChanging, setWaChanging] = useState(false);
   const [waTab, setWaTab] = useState(isAdmin ? 'permissions' : 'labels');
 
   // Integrações
@@ -105,10 +109,11 @@ export default function Settings() {
     const res = await fetch('/api/whatsapp/status', {
       headers: { 'Authorization': `Bearer ${token}` },
     });
-    if (res.ok) {
-      const data = await res.json();
-      setWaInstance(data.status === 'connected' ? data : null);
-    }
+    if (!res.ok) return false;
+    const data = await res.json();
+    const connected = data.status === 'connected';
+    setWaInstance(connected ? data : null);
+    return connected;
   }
 
   useEffect(() => { fetchWaStatus(); }, []);
@@ -142,19 +147,71 @@ export default function Settings() {
   useEffect(() => { if (canSettings) loadLabels(); }, [canSettings]);
   const OUTBOUND_EVENTS = outboundEvents({ labels: !!labelsData });
 
-  async function connectWhatsApp() {
+  // Só com a tabela do histórico criada (available) o botão de trocar número aparece.
+  async function loadWaChange() {
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      const res = await fetch('/api/whatsapp/change-number', { headers: { 'Authorization': `Bearer ${token}` } });
+      if (res.ok) setWaChange(await res.json());
+    } catch { /* sem o botão */ }
+  }
+  useEffect(() => { if (isAdmin) loadWaChange(); }, [isAdmin]);
+
+  // O QR do WhatsApp vale pouco tempo. Antes de dar como expirado, confere se já conectou.
+  useEffect(() => {
+    if (!waQr) return;
+    let alive = true;
+    const t = setTimeout(async () => {
+      let connected = false;
+      try { connected = await fetchWaStatus(); } catch { /* sem resposta: trata como expirado */ }
+      if (!alive) return;
+      if (connected) { setWaQr(null); setWaChanging(false); loadWaChange(); }
+      else setWaQrExpired(true);
+    }, 40_000);
+    return () => { alive = false; clearTimeout(t); };
+  }, [waQr]);
+
+  async function changeNumber() {
+    if (!confirm('O número atual será desconectado do FlowMate. As conversas já salvas no FlowMate continuam. Depois disso aparece um QR para conectar outro número.\n\nDesconectar agora?')) return;
+    setWaLoading(true);
+    setWaError(null);
+    try {
+      const session = await supabase.auth.getSession();
+      const token = session.data.session?.access_token;
+      const res = await fetch('/api/whatsapp/change-number', { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.disconnected) {
+        setWaError(data?.message || 'Não deu para confirmar se o número foi desconectado. Aguarde um minuto e clique em atualizar.');
+        setWaLoading(false);
+        return;
+      }
+    } catch {
+      setWaError('Sem resposta do servidor. Aguarde um minuto e clique em atualizar para ver a situação.');
+      setWaLoading(false);
+      return;
+    }
+    setWaChanging(true);
+    setWaInstance(null);
+    await connectWhatsApp({ fresh: true });
+  }
+
+  async function connectWhatsApp({ fresh = false } = {}) {
     setWaLoading(true);
     setWaQr(null);
+    setWaQrExpired(false);
     setWaError(null);
     try {
       const session = await supabase.auth.getSession();
       const token = session.data.session?.access_token;
       const res = await fetch('/api/whatsapp/connect', {
         method: 'POST',
-        headers: { 'Authorization': `Bearer ${token}` },
+        headers: { 'Authorization': `Bearer ${token}`, ...(fresh ? { 'Content-Type': 'application/json' } : {}) },
+        ...(fresh ? { body: JSON.stringify({ fresh: true }) } : {}),
       });
       const data = await res.json();
       if (data.connected) {
+        setWaChanging(false);
         await fetchWaStatus();
       } else if (typeof data.qr === 'string' && data.qr) {
         setWaQr(data.qr);
@@ -171,8 +228,10 @@ export default function Settings() {
   }
 
   async function refreshWaStatus() {
-    await fetchWaStatus();
+    const connected = await fetchWaStatus();
     setWaQr(null);
+    setWaError(null);
+    if (connected) { setWaChanging(false); loadWaChange(); }
   }
 
   if (!isAdmin && (!canSettings || (labelsLoaded && !labelsData))) {
@@ -450,6 +509,7 @@ return [{ json: JSON.parse(rawBody) }];`}</pre>
           </div>
 
           {waInstance?.status === 'connected' ? (
+            <>
             <div className="flex items-center gap-4 bg-green-50 border border-green-100 rounded-xl p-4">
               <div className="w-12 h-12 bg-green-100 rounded-full flex items-center justify-center">
                 <Wifi className="w-6 h-6 text-green-500" />
@@ -458,37 +518,71 @@ return [{ json: JSON.parse(rawBody) }];`}</pre>
                 <p className="font-semibold text-green-700">WhatsApp conectado!</p>
                 <p className="text-sm text-green-600">{waInstance.phone || 'Número ativo'}</p>
               </div>
-              <button onClick={connectWhatsApp} className="ml-auto text-xs text-gray-400 hover:text-gray-600 border border-gray-200 rounded-lg px-3 py-1.5">
+              <button onClick={() => connectWhatsApp()} disabled={waLoading} className="ml-auto text-xs text-gray-400 hover:text-gray-600 border border-gray-200 rounded-lg px-3 py-1.5 disabled:opacity-50">
                 Reconectar
               </button>
             </div>
+            {waError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-4 py-3 mt-3 break-words">{waError}</div>
+            )}
+            {isAdmin && waChange?.available && (
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <button onClick={changeNumber} disabled={waLoading}
+                  className="flex items-center gap-2 text-sm text-red-600 hover:bg-red-50 border border-red-200 rounded-xl px-4 py-2 disabled:opacity-50">
+                  {waLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <WifiOff className="w-4 h-4" />}
+                  {waLoading ? 'Aguarde...' : 'Desconectar e conectar outro número'}
+                </button>
+                {waChange.last && (
+                  <p className="text-xs text-gray-400">
+                    Última troca: {waChange.last.old_phone || 'número não identificado'}
+                    {waChange.last.new_phone ? ` → ${waChange.last.new_phone}` : ''}
+                    {waChange.last.disconnected_at ? ` em ${new Date(waChange.last.disconnected_at).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : ''}
+                  </p>
+                )}
+              </div>
+            )}
+            </>
           ) : (
             <div className="text-center">
               {!waQr ? (
                 <div className="py-8">
                   <WifiOff className="w-12 h-12 text-gray-300 mx-auto mb-4" />
-                  <p className="text-gray-500 mb-4">Nenhum WhatsApp conectado</p>
+                  <p className="text-gray-500 mb-4">
+                    {waChanging ? 'Número anterior desconectado. Falta conectar o novo.' : 'Nenhum WhatsApp conectado'}
+                  </p>
                   {waError && (
                     <div className="bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl px-4 py-3 mb-4 text-left break-all">
                       {waError}
                     </div>
                   )}
-                  <button onClick={connectWhatsApp} disabled={waLoading}
+                  <button onClick={() => connectWhatsApp({ fresh: waChanging })} disabled={waLoading}
                     className="bg-green-500 hover:bg-green-600 text-white px-6 py-2.5 rounded-xl text-sm font-medium disabled:opacity-50 flex items-center gap-2 mx-auto">
                     {waLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Smartphone className="w-4 h-4" />}
-                    {waLoading ? 'Gerando QR code...' : 'Conectar WhatsApp'}
+                    {waLoading ? 'Gerando QR code...' : waChanging ? 'Gerar novo QR' : 'Conectar WhatsApp'}
                   </button>
                 </div>
               ) : (
                 <div className="py-4">
+                  {waChanging && (
+                    <p className="text-sm font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-xl px-4 py-2 mb-4">Leia com o WhatsApp do novo número</p>
+                  )}
                   <p className="text-sm text-gray-500 mb-4">Abra o WhatsApp no celular → Dispositivos conectados → Conectar dispositivo → Escaneie o QR code</p>
-                  <div className="flex justify-center mb-4">
+                  <div className={`flex justify-center mb-4 ${waQrExpired ? 'opacity-20 pointer-events-none' : ''}`}>
                     {typeof waQr === 'string' && waQr.startsWith('data:') ? (
                       <img src={waQr} alt="QR Code WhatsApp" className="w-56 h-56 rounded-xl border border-gray-100" />
                     ) : (
                       <QRCode value={waQr} size={220} logoImage="/logo.png" logoWidth={40} />
                     )}
                   </div>
+                  {waQrExpired && (
+                    <div className="mb-4">
+                      <p className="text-sm text-gray-600 mb-2">Este QR expirou.</p>
+                      <button onClick={() => connectWhatsApp({ fresh: true })} disabled={waLoading}
+                        className="bg-green-500 hover:bg-green-600 text-white px-5 py-2 rounded-xl text-sm font-medium disabled:opacity-50 flex items-center gap-2 mx-auto">
+                        <RefreshCw className="w-4 h-4" /> Gerar novo QR
+                      </button>
+                    </div>
+                  )}
                   <button onClick={refreshWaStatus} className="flex items-center gap-2 text-sm text-blue-500 hover:text-blue-600 mx-auto">
                     <RefreshCw className="w-3.5 h-3.5" /> Já escaneei — verificar conexão
                   </button>
