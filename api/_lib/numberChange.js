@@ -46,6 +46,23 @@ export async function numberChangeInfo(db, companyId) {
   return { available: true, last: data?.[0] || null };
 }
 
+// Desde quando (segundos) o número ATUAL é o dono da instância; null = a empresa nunca trocou.
+// A Evolution guarda na mesma instância as mensagens do número anterior: importar e reconciliar só
+// podem trazer o que veio depois do corte (a saída do número antigo). Provisório até a linha virar
+// entidade (docs/roadmap-api/DESENHO-LINHAS-E-RETENCAO.md). Leitura com erro lança: quem chama não
+// importa nem apaga nada sem saber.
+export async function currentNumberSince(db, companyId) {
+  const { data, error } = await db.from('whatsapp_number_changes')
+    .select('old_phone, new_phone, disconnected_at, connected_at')
+    .eq('company_id', companyId).in('status', ['disconnected', 'connected'])
+    .order('requested_at', { ascending: false });
+  if (error) throw new Error(`whatsapp_number_changes: ${error.message}`);
+  // Religar o mesmo número não é troca.
+  const last = (data || []).find(r => !(r.old_phone && r.old_phone === r.new_phone));
+  const at = last && new Date(last.disconnected_at || last.connected_at).getTime();
+  return at ? Math.floor(at / 1000) : null;
+}
+
 // → { status, body } para a rota. wait injetável (teste).
 export async function changeNumber(db, evo, { companyId, instanceName, userId, wait = sleep }) {
   const before = await connectionState(evo, instanceName);

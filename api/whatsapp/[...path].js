@@ -8,7 +8,7 @@ import { runReconcile } from '../_lib/reconcile.js';
 import { lineHealth, probe, evaluateAlerts } from '../_lib/health.js';
 import { retentionOn, runRetention } from '../_lib/retention.js';
 import { debug } from '../_lib/log.js';
-import { changeNumber, numberChangeInfo } from '../_lib/numberChange.js';
+import { changeNumber, numberChangeInfo, currentNumberSince } from '../_lib/numberChange.js';
 import crypto from 'crypto';
 
 // Catch-all do WhatsApp. Consolida connect/send/send-media/status/sync/webhook
@@ -352,6 +352,14 @@ async function handleSync(req, res) {
 
   const instanceName = `flowmate-${profile.company_id}`;
 
+  // Empresa que trocou de número: só entra o que é do número atual, e nada é apagado aqui.
+  let since;
+  try { since = await currentNumberSince(admin, profile.company_id); }
+  catch (e) {
+    console.error('[sync] troca de número ilegível; nada importado:', e?.message || e);
+    return res.status(503).json({ error: 'sync_unavailable' });
+  }
+
   // Auto-heal do webhook: se a instância perdeu a config na reconexão, este
   // re-assert reconfigura — senão as mensagens novas nunca chegam por webhook.
   const webhookUrl = process.env.WEBHOOK_SECRET
@@ -420,8 +428,9 @@ async function handleSync(req, res) {
     })
     .slice(0, 30);
 
-  // Garante o grupo cadastrado mesmo que findGroups não o tenha retornado
-  for (const chat of groupChats) {
+  // Garante o grupo cadastrado mesmo que findGroups não o tenha retornado. Depois de uma troca de
+  // número, não: findChats ainda lista os grupos do número antigo (findGroups é só do atual).
+  for (const chat of since ? [] : groupChats) {
     if (!groupRows.has(chat.remoteJid)) {
       groupRows.set(chat.remoteJid, {
         company_id: profile.company_id,
@@ -447,6 +456,7 @@ async function handleSync(req, res) {
   // mais antigo fica na Evolution e é buscado sob demanda (infinite scroll via
   // /api/whatsapp/history) — o Supabase não acumula tudo pra sempre.
   const CUTOFF = Math.floor(Date.now() / 1000) - 7 * 86400;
+  const IMPORT_FROM = Math.max(CUTOFF, since || 0);
 
   function buildRow({ chat, msg, isGroup }) {
     const key = msg.key || {};
@@ -457,6 +467,8 @@ async function handleSync(req, res) {
     const content = parsed.content;
 
     if (!content) return null;
+    // Sem data não dá para saber de qual número é.
+    if (since && !msg.messageTimestamp) return null;
 
     // Usa remoteJidAlt (número real) se disponível, senão usa o jid original
     const displayJid = key.remoteJidAlt || chat.remoteJid;
@@ -514,7 +526,7 @@ async function handleSync(req, res) {
   debug(`[sync ${sid}] findMessages até ${Date.now() - t0}ms`);
 
   const allRows = [...individualRows, ...groupRowsFromChats]
-    .filter(r => r.timestamp >= CUTOFF);
+    .filter(r => r.timestamp >= IMPORT_FROM);
 
   // Upsert em LOTE (dedup por empresa + message_id — CF-A A2), com chunks de 500 para
   // respeitar o limite de linhas por request do PostgREST.
@@ -542,7 +554,10 @@ async function handleSync(req, res) {
   // (CUTOFF) + 2 dias de margem; NUNCA apaga por "não veio neste fetch".
   // Só roda se este sync trouxe dados da Evolution: com a Evolution fora do ar ou
   // vazia (ex.: banco dela caiu), o Supabase pode ser a única cópia do histórico.
-  if (individualChats.length + groupChats.length > 0) {
+  // Empresa que trocou de número: não apaga nada (as do número antigo vão ser arquivadas).
+  if (since) {
+    debug(`[sync ${sid}] prune ignorado: a empresa trocou de número`);
+  } else if (individualChats.length + groupChats.length > 0) {
     await admin.from('whatsapp_messages')
       .delete()
       .eq('instance_name', instanceName)

@@ -113,7 +113,7 @@ function GroupAvatar({ name, isGroup, className = '' }) {
 // O Supabase corta cada consulta em 1000 linhas. A janela de 7 dias passa disso
 // (sync importa ~1250), então busca em páginas (mais novas primeiro, desempate por
 // id pra paginação estável) e devolve em ordem crescente. Sem isso as mensagens
-// mais NOVAS ficavam de fora — e o polling por id nunca as buscava.
+// mais NOVAS ficavam de fora.
 const WINDOW_PAGE = 1000;
 const WINDOW_MAX = 20000;
 async function fetchWindowMessages(instName) {
@@ -256,7 +256,9 @@ export default function Chats() {
   const bottomRef = useRef(null);
   const fileInputRef = useRef(null);
   const messagesRef = useRef([]);
-  const lastIdRef = useRef(0);
+  const scrolledForRef = useRef({ jid: null, lastId: null });
+  const atBottomRef = useRef(true);          // a pessoa está no fim da conversa aberta?
+  const lastSeenAtRef = useRef(null);        // created_at mais novo já carregado (cursor do polling)
   const contactsRef = useRef([]);
   const groupsRef = useRef([]);
   const selectedRef = useRef(null);
@@ -317,7 +319,7 @@ export default function Chats() {
     const allMsgs = msgs || [];
     const allContacts = crm || [];
     const allGroups = grps || [];
-    lastIdRef.current = allMsgs.reduce((m, x) => Math.max(m, x.id || 0), 0);
+    lastSeenAtRef.current = allMsgs.reduce((m, x) => (x.created_at > m ? x.created_at : m), '') || null;
     setMessages(allMsgs);
     setContacts(allContacts);
     setGroups(allGroups);
@@ -415,8 +417,7 @@ export default function Chats() {
 
   // Polling incremental — busca só mensagens novas (id maior que o último já
   // visto), pausa quando a aba não está visível, e faz refresh imediato ao
-  // voltar o foco. Usa `id` (PK) em vez de `timestamp`: relógio do WhatsApp tem
-  // resolução de 1s e msgs do mesmo segundo eram puladas para sempre.
+  // voltar o foco.
   useEffect(() => {
     const companyId = auth.currentCompanyId();
     const instName = instance?.instance_name || instance?.instanceName || (companyId ? `flowmate-${companyId}` : null);
@@ -424,18 +425,33 @@ export default function Chats() {
 
     async function pollNew() {
       if (document.hidden) return;
-      const { data } = await supabase
+      // Cursor = hora de GRAVAÇÃO (o id é UUID, não serve de ordem; o relógio do WhatsApp repete
+      // no mesmo segundo). Logo depois de chegar algo, volta 10 s: duas gravações simultâneas
+      // podem aparecer fora de ordem. As repetidas saem no filtro por id.
+      // Sem sobreposição vai o texto original: Date corta os microssegundos, e o último lote
+      // importado (todo com a mesma hora) voltaria inteiro a cada 3 s.
+      const cursor = lastSeenAtRef.current;
+      const after = cursor && Date.now() - lastNewAtRef.current < 15_000
+        ? new Date(new Date(cursor).getTime() - 10_000).toISOString() : cursor;
+      let query = supabase
         .from('whatsapp_messages')
         .select('*')
         .eq('instance_name', instName)
-        .gt('id', lastIdRef.current)
-        .order('id', { ascending: true });
-      if (data && data.length) {
+        // só para usar o índice (instância + data); mais atrasada que isso entra ao reabrir a tela
+        .gte('timestamp', Math.floor(Date.now() / 1000) - 3 * 86400)
+        .order('created_at', { ascending: true });
+      if (after) query = query.gt('created_at', after);
+      const { data, error } = await query;
+      // Falha de leitura não é silêncio: não conta para a importação automática.
+      if (error) { console.error('[chats] falha ao buscar novidades:', error.message || error); return; }
+      const known = new Set(messagesRef.current.map(m => m.id));
+      const fresh = (data || []).filter(m => !known.has(m.id));
+      if (fresh.length) {
         lastNewAtRef.current = Date.now();
-        lastIdRef.current = data.reduce((m, x) => Math.max(m, x.id || 0), lastIdRef.current);
+        lastSeenAtRef.current = fresh.reduce((m, x) => (x.created_at > m ? x.created_at : m), lastSeenAtRef.current || '');
         setMessages(prev => {
           const seen = new Set(prev.map(m => m.id));
-          const merged = [...prev, ...data.filter(m => !seen.has(m.id))];
+          const merged = [...prev, ...fresh.filter(m => !seen.has(m.id))];
           setConversations(groupByContact(merged, contactsRef.current));
           setGroupConvs(groupByGroups(merged, groupsRef.current));
           return merged;
@@ -458,8 +474,17 @@ export default function Chats() {
     };
   }, [instance]);
 
+  // Ao abrir a conversa, vai para o fim. Depois, só com mensagem nova DELA e se a pessoa já estava no
+  // fim (ou se foi a própria empresa que enviou): quem está lendo o histórico não sai do lugar.
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (!selected) return;
+    const last = messages.reduce((l, m) => ((m.remote_jid === selected.jid || (!selected.isGroup && samePhone(normalizePhone(m.remote_jid), selected.phone)))
+      && (!l || m.timestamp >= l.timestamp) ? m : l), null);
+    const opened = scrolledForRef.current.jid !== selected.jid;
+    const isNew = last && last.id !== scrolledForRef.current.lastId;
+    scrolledForRef.current = { jid: selected.jid, lastId: last?.id ?? null };
+    if (opened) atBottomRef.current = true;
+    if (opened || (isNew && (atBottomRef.current || last.from_me))) bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [selected, messages]);
 
   // Ao abrir uma conversa, busca o estado; o polling mantém em dia
@@ -973,7 +998,11 @@ export default function Chats() {
             )}
           </div>
 
-          <div ref={messagesBoxRef} onScroll={e => { if (e.currentTarget.scrollTop < 40 && selected) loadOlder(selected.jid); }}
+          <div ref={messagesBoxRef} onScroll={e => {
+              const el = e.currentTarget;
+              atBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+              if (el.scrollTop < 40 && selected) loadOlder(selected.jid);
+            }}
             className="flex-1 overflow-y-auto p-4 space-y-2">
             {loadingOlder && (
               <div className="flex justify-center py-1">

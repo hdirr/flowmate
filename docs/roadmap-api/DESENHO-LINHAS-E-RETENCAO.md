@@ -1,7 +1,7 @@
 # Desenho — linha (número) como entidade, troca de número e retenção
 
 > **Status (2026-12-30):** desenho e SQL prontos (`supabase_cf_b_lines.sql`, **não rodado**). Nenhum
-> código mudou. Próximo passo: o Agadir roda a PARTE 0 (só leitura) e responde às decisões do fim.
+> código da linha foi escrito ainda. Próximo passo: o Agadir roda a PARTE 0 (só leitura) e responde às decisões do fim.
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -70,16 +70,29 @@ novidades do Chats trata o id como número e nunca encontra nada.
    (partes comprimidas + manifesto com contagem e soma de verificação), relê e confere, e só então apaga
    em lotes pequenos. `line_exports` guarda cada passo. Sem `verified`, não apaga.
 
-## ⚠️ Urgente: a importação automática desfaz isto todo dia
-- "Importar conversas" traz mensagens do número antigo **e** apaga as com mais de 9 dias da instância toda.
-- **Ela roda sozinha:** com a tela de Chats aberta por um admin, a cada 10 minutos, por causa do defeito do
-  id descrito acima (`Chats.jsx`: a busca de novidades nunca acha nada e a tela pensa que parou de receber).
-- **Consequência:** por volta de **08/01**, 9 dias depois da troca, não sobra no FlowMate nenhuma mensagem do
-  número antigo para arquivar. Na Evolution elas continuam.
-- **Proposta: um deploy pequeno antes do resto, sem SQL.** Importar e reconciliar só a partir da data da
-  troca (`whatsapp_number_changes`, que já existe), não apagar nada em empresa que trocou de número e
-  corrigir a busca de novidades do Chats. Depende do ok do Agadir (decisão 0).
-- **Até lá:** não deixar o Chats aberto como admin e não clicar em "Importar conversas".
+## Proteção até a linha existir (deploy pequeno, 2026-12-30, sem SQL)
+**Problema:** a importação de conversas rodava sozinha a cada 10 min com o Chats aberto por um admin (o id da
+mensagem é UUID e a busca de novidades o tratava como número, então a tela achava que tinha parado de receber).
+Ela trazia de volta mensagens e grupos do número antigo e apagava as com mais de 9 dias da instância toda.
+
+**O que mudou** (corte = saída do número antigo, em `whatsapp_number_changes`; `currentNumberSince`):
+- **Importar conversas:** só mensagens a partir do corte; grupos só os que o número atual participa; **em empresa
+  que trocou de número, nada é apagado**. Sem troca, igual a antes.
+- **Reconciliação:** a janela nunca começa antes do corte.
+- **Falha ao ler a troca:** não importa, não apaga e não reconcilia (na dúvida, não mexe).
+- **Chats:** novidades pela hora de gravação. Mensagem nova aparece em ~3 s, sem tirar do lugar quem está lendo, e a importação automática volta a
+  ser só o que era para ser: 5 min sem nada chegar.
+
+**Depende do registro da troca:** só vale se ela estiver em `whatsapp_number_changes` (feita pelo botão, com o
+número conectado). Troca feita só pelo celular ou pela Evolution não é vista por esta proteção. Conferir em
+Configurações → WhatsApp a linha "Última troca", ou na consulta 0.1.
+**O que ainda não resolve:** o que já está misturado na tela continua misturado, e rolar uma conversa para cima
+(ou abrir uma sem mensagens recentes) ainda busca na Evolution mensagens do número antigo, só para exibir. Isso é
+das PARTES 1 e 2 e do código novo.
+**Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce ~24 MB por mês até a política nova.
+**Pendência antiga encontrada** (não mexi; está desligada): em dia, a reconciliação repete a última janela até o
+prazo da rodada acabar.
+**Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
 
 ## Proteção do disco
 - **Supabase:** `database_size_bytes()` a cada rodada do job. 70 % → alerta; 85 % → alerta crítico e a
@@ -108,7 +121,7 @@ aviso**. 5. PARTE 3 (conferência). **Do passo 2 ao 4, não trocar de número.**
 ao CRM as conversas criadas a partir de mensagens importadas (elas nascem sem contato).
 
 ## Decisões do Agadir
-0. **Deploy pequeno de proteção agora?** (seção "Urgente") *Recomendo sim*, antes de 08/01.
+0. ~~Deploy pequeno de proteção agora?~~ **Sim** (30/12); ver "Proteção até a linha existir".
 1. **Atendente na conversa na hora da troca:** a conversa nova começa com "Atendimento humano" também?
    *Recomendo sim:* evita a automação responder por cima. (O SQL já faz assim para a troca de 30/12.)
 2. **Histórico do número antigo além dos ~9 dias:** só existe na Evolution (~318 mil mensagens). "Número

@@ -1,5 +1,6 @@
 import { getOrCreateConversation } from './conversations.js';
 import { parseMessage } from './whatsappParse.js';
+import { currentNumberSince } from './numberChange.js';
 
 // CF-A · A4 — Reconciliação por linha (chave `reconcile` por empresa).
 // A cada execução do processador (/api/whatsapp/jobs), para cada empresa com a chave ligada e
@@ -26,11 +27,12 @@ export const FIRST_LOOKBACK_S = 24 * 3600;
 export const MAX_LOOKBACK_S = 7 * 86400;
 export const PAGE_SIZE = 100;
 
-// Próxima janela [from, to] em segundos, ou null se não há o que conferir.
-export function nextWindow(reconciledUntil, nowS) {
+// Próxima janela [from, to] em segundos, ou null se não há o que conferir. sinceS: nada antes dele
+// (a instância guarda também as mensagens do número anterior).
+export function nextWindow(reconciledUntil, nowS, sinceS = null) {
   const ceil = nowS - SAFETY_S;
   let from = reconciledUntil ? reconciledUntil - OVERLAP_S : nowS - FIRST_LOOKBACK_S;
-  from = Math.max(from, nowS - MAX_LOOKBACK_S);
+  from = Math.max(from, nowS - MAX_LOOKBACK_S, sinceS || 0);
   if (from >= ceil) return null;
   return { from, to: Math.min(from + WINDOW_S, ceil) };
 }
@@ -148,10 +150,13 @@ export async function runReconcile(db, evo, { deadline = Date.now() + 8_000, now
       .eq('company_id', c.id).eq('instance_name', inst.instance_name).maybeSingle();
     // Sem o marcador não dá para saber de onde seguir: pula a linha nesta rodada.
     if (stErr) { out.push({ company: c.id, error: `marcador ilegível: ${stErr.message}` }); continue; }
+    let since;
+    try { since = await currentNumberSince(db, c.id); }
+    catch (e) { out.push({ company: c.id, error: String(e?.message || e).slice(0, 300) }); continue; }
     let until = st?.reconciled_until ?? null;
     let recovered = 0, occupied = 0, windows = 0, lastError = null;
     while (Date.now() < deadline) {
-      const w = nextWindow(until, nowS);
+      const w = nextWindow(until, nowS, since);
       if (!w) break;
       try {
         const r = await reconcileWindow(db, evo, { companyId: c.id, instanceName: inst.instance_name, ...w, deadline });
