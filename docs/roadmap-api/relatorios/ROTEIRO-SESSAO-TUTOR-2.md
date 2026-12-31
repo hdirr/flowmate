@@ -1,5 +1,7 @@
 # Roteiro — sessão com o tutor: agendador, alertas, e-mail e disco
 
+> **CONCLUÍDO em 30/12/2026.** Resultados no fim. Serve ainda para desfazer um passo ou parar o agendador.
+
 Uma sessão só, nesta ordem. Cada passo diz **onde**, **o que fazer**, **como validar** e **como desfazer**.
 Substitui os blocos B e C do `ROTEIRO-SESSAO-TUTOR-1.md`.
 
@@ -264,3 +266,18 @@ select status_code, timed_out, content like '%"error"%' as tem_erro, count(*) fr
 | `DATA_RETENTION` | **apaga** eventos, envios e alertas antigos; decisão à parte (`RET-1.md`) |
 | `reconcile` (empresa) | tem um defeito a corrigir: em dia, repete a última janela |
 | `inbound_inbox`, `send_queue` (empresa) | mudam a entrada e o envio de mensagens: uma de cada vez, em outra sessão |
+
+## Resultados (30/12/2026; rodado pelo tutor, informado pelo Agadir)
+| Passo | Resultado |
+| --- | --- |
+| 0 | `health` ok; `/jobs` 503 |
+| 2 | 4 variáveis em Production + redeploy; `/jobs` 401 |
+| 3 | segredo criado pela tela do Vault (64 caracteres, sem espaços); fila 0; pg_cron 1.6.4, pg_net 0.20.4; 200 por minuto, sem erro nem estouro de tempo |
+| 4 | alerta aberto 22:34:06 UTC, avisado 22:35:00 UTC; e-mail recebido; alerta fechado |
+| 5 | `supabase 11%`, `railway 10%`, `railway 20%`; nenhum alerta. **Token de projeto lê os volumes** |
+| 6 | `health` e `health_alerts` ligadas, as outras chaves intactas; 1 empresa avaliada; nenhum alerta aberto |
+| 7 | as duas tarefas ativas; última hora: 14 respostas, todas 200 e sem erro |
+| Chats | "Número anterior" mostra as conversas antigas; "Número atual", só as do número novo |
+
+**Conferido pelo Claude depois da sessão:** smoke igual ao anterior, com uma diferença esperada (`/jobs` sem segredo: 503 → 401);
+com segredo errado, 401.

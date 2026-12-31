@@ -4,7 +4,7 @@
 > em 30/12: 1 linha, nada sem linha, nenhuma sem número. **Código da linha escrito** (`api/_lib/lines.js`, `src/lib/lines.js`):
 > funciona antes e depois da PARTE 2. **No ar (`011e125`) e PARTES 1, 2 e 3 rodadas pelo
 > Agadir em 30/12.** PARTE 3: número atual com 3 conversas, 1 grupo e 32 mensagens; arquivado
-> com 269 conversas, 40 grupos e 7.249 mensagens; as quatro conferências em 0; contatos 9, leads 9, notas 6. A `/v1` bate. Alerta de disco (`disk.js`) e camada fria (`coldArchive.js`) escritos, os dois **desligados**. Decisões respondidas em 30/12 (fim do documento).
+> com 269 conversas, 40 grupos e 7.249 mensagens; as quatro conferências em 0; contatos 9, leads 9, notas 6. A `/v1` bate. Alerta de disco (`disk.js`) **ligado em 30/12**; camada fria (`coldArchive.js`) escrita e **desligada**. Decisões respondidas em 30/12 (fim do documento).
 
 ## É a CF-B1 + B2
 O `PLANO-CONFIABILIDADE` já prevê linha como entidade (B1) e `line_id` em conversa e mensagem, com
@@ -142,7 +142,8 @@ prazo da rodada acabar.
   pontos abaixo do limite.
 - **Evolution:** ela não informa o disco. Vem do Railway (`RAILWAY_PROJECT_TOKEN`, decisão 3): volumes do ambiente do
   token, com os mesmos dois níveis. Sem o token, não mede. Falha ao medir não abre nem fecha alerta.
-- **Para funcionar** (passo a passo em `relatorios/ROTEIRO-SESSAO-TUTOR-2.md`): `OPS_ALERTS=on`, o agendador (`JOBS_SECRET` + PARTE 7 da CF-A) e, para o e-mail,
+- **Ligado em 30/12:** Supabase 11%, volumes do Railway 10% e 20%, nenhum alerta aberto.
+- **O que precisa existir** (passo a passo em `relatorios/ROTEIRO-SESSAO-TUTOR-2.md`): `OPS_ALERTS=on`, o agendador (`JOBS_SECRET` + PARTE 7 da CF-A) e, para o e-mail,
   `RESEND_API_KEY` e `OPS_ALERT_EMAIL`. Sem os dois últimos, o alerta só fica gravado em `ops_alerts`.
 
 ## Estimativas
@@ -180,13 +181,12 @@ ao CRM as conversas criadas a partir de mensagens importadas (elas nascem sem co
 2. **Histórico do número antigo além dos ~9 dias:** só existe na Evolution (~318 mil mensagens). "Número
    anterior" deve ler de lá ao rolar para cima? **Sim**, só admin, e não podar a Evolution antes.
 3. **Alerta do volume do Railway:** **Sim**, com token de **PROJETO** (um projeto, ambiente production),
-   **nunca de conta**. O Agadir cria, guarda no cofre e põe direto na Vercel, como `RAILWAY_PROJECT_TOKEN`, quando
-   o código do alerta estiver pronto. Header `Project-Access-Token` (não `Authorization: Bearer`).
+   **nunca de conta**. Criado pelo Agadir, no cofre e na Vercel como `RAILWAY_PROJECT_TOKEN` desde 30/12.
+   Header `Project-Access-Token` (não `Authorization: Bearer`).
    - A documentação do Railway **não diz que esse token é só de leitura**: tratar como capaz de alterar o
      ambiente. O código só faz a consulta do volume, no servidor, e nunca escreve o token em log.
    - Os campos `currentSizeMB` e `sizeMB` existem no esquema público (conferido em 30/12).
-   - **A confirmar, só com o token real:** se o token de projeto pode ler `volumeInstance.currentSizeMB`. Se não puder, o volume
-     segue conferido à mão; não trocar por token de conta.
+   - **Confirmado em 30/12 com o token real:** o token de projeto lê o uso dos volumes. Não trocar por token de conta.
 
 ## Teste do SQL
 42/42 num Postgres 17 local (7 deles no estado de produção: `whatsapp_instances` vazia, `conversations` sem política) com dados fictícios: as quatro partes, reexecução, código de hoje e código novo

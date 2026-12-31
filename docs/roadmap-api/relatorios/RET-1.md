@@ -2,9 +2,10 @@
 
 **Status:** código pronto, **desligado** (a variável `DATA_RETENTION` não existe na Vercel).
 Desligada, o processador faz exatamente o de antes (inclusive a limpeza antiga da caixa de
-entrada: concluídos com mais de 30 dias). **SQL:** `supabase_retencao.sql`, **não rodado**: a
+entrada: concluídos com mais de 30 dias). **SQL:** `supabase_retencao.sql`, **PARTES 0 e 1 não rodadas**: a
 PARTE 0 é só leitura (tamanhos); a PARTE 1 (índices) é opcional, antes de ligar; a PARTE 2 vai
-depois da PARTE 7 da CF-A. O job ainda não roda sozinho (PARTE 7 da CF-A pendente).
+depois da PARTE 7 da CF-A. O job roda sozinho desde 30/12/2026 (PARTE 7 da CF-A), e a PARTE 2
+já foi agendada; `DATA_RETENTION` segue desligada.
 
 ## 1. Limpeza automática no processador (`POST /api/whatsapp/jobs`)
 - **`api/_lib/retention.js` (novo):**

@@ -1,8 +1,8 @@
 # CF-A · A5 — Saúde, alertas e tela de saúde (atrás de chaves)
 
-**Status:** código no ar, **tudo desligado**:
-- chave `health` (tela) e `health_alerts` (alertas de linha) por empresa, nenhuma ligada;
-- variável `OPS_ALERTS=on` (alertas de infraestrutura) não existe.
+**Status (30/12/2026): LIGADO.** Chaves `health` e `health_alerts` só na empresa do Agadir; `OPS_ALERTS=on`; agendador e
+e-mail funcionando (`ROTEIRO-SESSAO-TUTOR-2.md`). O disco da Evolution, "Fora" abaixo, passou a ser medido pelo Railway.
+O texto a seguir é o da entrega, quando estava tudo desligado.
 
 O que roda sem chave é só o `probe`, só leitura. **SQL:** já aplicado (`ops_alerts`,
 `line_sync_state`, `inbound_events`, da CF-A).
