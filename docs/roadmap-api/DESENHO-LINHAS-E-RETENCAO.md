@@ -86,8 +86,8 @@ novidades do Chats trata o id como número e nunca encontra nada.
   silenciosa não disparam**, mesmo com as chaves ligadas. Correção em duas partes: o código (erro no log; `/status`
   segue a Evolution em vez do último estado gravado) e depois `supabase_whatsapp_instances_unique.sql`.
   A PARTE 1 não depende disso: parte das empresas com dados de WhatsApp.
-  Antes de ligar `reconcile`: corrigir a repetição da última janela e fechar a política `company_own`, que ainda
-  existe em produção e deixa um usuário logado alterar o registro da própria empresa (consulta 2 do mesmo SQL). A reconciliação e os alertas já montam o nome da instância pelo id da empresa.
+  Antes de ligar `reconcile`: corrigir a repetição da última janela (**feito em 30/12**) e fechar a política `company_own`, que
+  deixava um usuário logado alterar o registro da própria empresa (**fechada em 30/12**, consulta 2 do mesmo SQL). A reconciliação e os alertas já montam o nome da instância pelo id da empresa.
 - **`conversations` sem política: intencional** (`supabase_rls.sql`, seção 6): só o servidor lê. A lista nova do
   Chats vai pelo servidor, sem abrir a tabela. A política da PARTE 1 é restritiva e não libera nada.
 
@@ -131,7 +131,7 @@ Configurações → WhatsApp a linha "Última troca", ou na consulta 0.1.
 (ou abrir uma sem mensagens recentes) ainda busca na Evolution mensagens do número antigo, só para exibir. Isso é
 das PARTES 1 e 2 e do código novo.
 **Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce até ~24 MB por mês, reusando antes o espaço livre da tabela (ver Estimativas), até a política nova.
-**Pendência antiga encontrada** (não mexi; está desligada): em dia, a reconciliação repete a última janela até o
+**Pendência antiga encontrada (CORRIGIDA em 30/12, `relatorios/CF-A4.md`; segue desligada):** em dia, a reconciliação repete a última janela até o
 prazo da rodada acabar.
 **Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
 

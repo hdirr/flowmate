@@ -264,7 +264,7 @@ select status_code, timed_out, content like '%"error"%' as tem_erro, count(*) fr
 | `COLD_ARCHIVE` | falta o ensaio no bucket real, comigo |
 | `COLD_ARCHIVE_PURGE` | **apaga**: falta o ensaio e a função SQL que confere e apaga num passo só |
 | `DATA_RETENTION` | **apaga** eventos, envios e alertas antigos; decisão à parte (`RET-1.md`) |
-| `reconcile` (empresa) | tem um defeito a corrigir: em dia, repete a última janela |
+| `reconcile` (empresa) | o defeito que repetia a última janela foi corrigido em 30/12; falta o primeiro teste com a Evolution real (`CF-A4.md`) |
 | `inbound_inbox`, `send_queue` (empresa) | mudam a entrada e o envio de mensagens: uma de cada vez, em outra sessão |
 
 ## Resultados (30/12/2026; rodado pelo tutor, informado pelo Agadir)

@@ -1,8 +1,7 @@
 # CF-A · A4 — Reconciliação por linha (código atrás da chave)
 
 **Status:** código no ar, **chave `reconcile` desligada** (nenhuma empresa).
-Depende do SQL (`supabase_cf_a.sql`: parte 3, chave única por empresa; parte 4,
-`line_sync_state`; parte 7, agendador). **Plano:** `PLANO-CONFIABILIDADE.md`, A4.
+O SQL (`supabase_cf_a.sql`, partes 3, 4 e 7) já está aplicado, e o agendador roda desde 30/12/2026. **Plano:** `PLANO-CONFIABILIDADE.md`, A4.
 
 ## O que mudou
 - **`api/_lib/reconcile.js` (novo):**
@@ -41,6 +40,22 @@ Depende do SQL (`supabase_cf_a.sql`: parte 3, chave única por empresa; parte 4,
 - **`/api/whatsapp/jobs`:** chama a reconciliação depois da caixa de entrada. Prazo total de
   8 s: a caixa de entrada passou a ter **5 s** (antes 8 s), o que reduz a vazão quando houver
   fila. O JSON de resposta ganhou o campo `reconcile`.
+
+## Correção de 30/12/2026: a última janela se repetia
+- **Defeito:** com a linha em dia, a sobreposição de 10 min fazia a próxima janela terminar onde a anterior já tinha
+  terminado. A rodada pedia a mesma janela à Evolution até acabar o prazo de 8 s, a cada minuto. E a primeira empresa
+  gastava o tempo de todas: a segunda nunca era conferida.
+- **Correção:** janela que não passa do marcador não é pedida (`nextWindow`), e o marcador não recua dentro da rodada (duas
+  rodadas ao mesmo tempo podem, no pior caso, reconferir um trecho). Em dia, é **um
+  pedido por minuto e por linha**, cobrindo de ~13 a 2 min atrás; mensagem que a Evolution gravar com até ~10 min de atraso
+  ainda é recuperada.
+- **Teste local, versão antiga × nova, mesmos 20 casos:** a antiga falha em 9; a nova passa em todos (em dia, 10 rodadas,
+  mensagem atrasada, sem duplicar, primeira vez sem buraco, duas empresas, troca de número).
+- **Limite conhecido, "sessão surda":** se a linha ficar conectada sem receber, as janelas vazias passam como conferidas. Se
+  as mensagens entrarem na Evolution horas depois, com a hora antiga, a reconciliação **não volta** para buscá-las: usar
+  "Importar conversas". Quem avisa desse caso é o alerta `line_silent`.
+- **Continua em aberto (antes de ligar em mais de uma empresa):** as empresas são conferidas em ordem fixa. Se uma tiver
+  uma janela tão cheia ou lenta que não caiba na rodada, ela não avança e atrasa as seguintes.
 
 ## Como testei
 - **Local:** 24/24, banco e Evolution falsos:

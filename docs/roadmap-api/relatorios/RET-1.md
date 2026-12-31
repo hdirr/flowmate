@@ -116,7 +116,7 @@ Evolution.
 | `DATABASE_SAVE_MESSAGE_UPDATE` | true | **false** | uma linha por mudança de status (entregue, lida…), várias por mensagem enviada. O FlowMate não lê nem assina `MESSAGES_UPDATE`. **Maior ganho sem perda** |
 | `DATABASE_SAVE_DATA_LABELS` | true | **false** | etiquetas do WhatsApp Business; o FlowMate tem as próprias |
 | `DATABASE_SAVE_DATA_CONTACTS` | true | true (pode ir a false) | pequeno; a confirmar se o `findChats` da 2.3.7 usa o nome do contato guardado |
-| `DATABASE_SAVE_DATA_HISTORIC` | true | **true + poda** (abaixo) | foi o que encheu os 500 MB em 09/2026. Desligar = conversas anteriores ao pareamento não aparecem no `/history` nem no primeiro "Importar conversas". Melhor manter e podar |
+| `DATABASE_SAVE_DATA_HISTORIC` | true (em 04/11 ficou **false**) | **true + poda** (abaixo) | foi o que encheu os 500 MB em 09/2026. Desligar = conversas anteriores ao pareamento não aparecem no `/history` nem no primeiro "Importar conversas". Melhor manter e podar |
 
 **Poda (depois que a A4 estiver estável):**
 - **Condição para "estável":** reconciliação ligada há 2+ semanas, contagem da Evolution
@@ -153,7 +153,7 @@ Evolution):**
   encolhe sozinho. O volume para de crescer em vez de diminuir.
 - **Ordem sugerida:**
   1. junto com a janela 0 (fixar a imagem; `PLANO-S3-W2.md`): `MESSAGE_UPDATE=false` e
-     `LABELS=false` (sem perda);
+     `LABELS=false` (sem perda) — **feito em 04/11/2026**;
   2. medir com a 0.2/0.3 no Postgres da Evolution;
   3. com a A4 estável, decidir N e criar a poda.
 

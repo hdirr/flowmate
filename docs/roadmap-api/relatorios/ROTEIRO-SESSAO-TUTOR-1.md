@@ -1,6 +1,7 @@
 # Roteiro — sessão com o tutor: janela 0 da Evolution + `JOBS_SECRET` + PARTE 7
 
-> **30/12/2026:** os blocos B e C foram substituídos pelo `ROTEIRO-SESSAO-TUTOR-2.md`. Aqui vale só o bloco A.
+> **CONCLUÍDO.** Bloco A feito em 04/11/2026 (resultado no próprio bloco). Blocos B e C feitos em 30/12/2026, pelo
+> `ROTEIRO-SESSAO-TUTOR-2.md`. Fica como registro e para o rollback.
 
 Uma sessão só, nesta ordem. **Nenhum valor de segredo vai para o chat, o repo ou print**: só
 para o cofre e para os painéis. Horário de pouco movimento; celular da empresa à mão (pode pedir
@@ -14,7 +15,14 @@ QR). Antes de cada passo, anote o valor **atual** no cofre (é o rollback).
 ---
 
 ## Bloco A — Janela 0: fixar a Evolution e as variáveis de gravação (Railway)
-Detalhes e motivos em `PLANO-S3-W2.md`, janela 0. Resumo:
+**FEITO em 04/11/2026 (informado pelo Agadir). No ar hoje:**
+- imagem: `evoapicloud/evolution-api@sha256:966625532d9076a2381e973a271307d107e6f070450de3abeeea8bd18be07252` (o digest da
+  `latest` antiga; versão 2.3.7);
+- variáveis: as do passo 3, com **uma diferença**: `DATABASE_SAVE_DATA_HISTORIC=false`. Ela voltou a `false` em 04/11 e
+  não era a causa da sessão que deixou de receber mensagens. Efeito: depois de um QR novo, as conversas antigas não
+  aparecem no "Importar conversas" nem na rolagem.
+
+Detalhes e motivos em `PLANO-S3-W2.md`, janela 0. Os passos, como foram escritos:
 1. **Anotar o que roda hoje:**
    - Railway → `evolution-api` → Deployments → deployment ativo → **imagem e digest**
      (`sha256:…`);

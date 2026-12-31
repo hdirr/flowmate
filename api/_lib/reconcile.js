@@ -13,7 +13,9 @@ import { companyLines, pickActive, lineIdOf } from './lines.js';
 // Regras:
 // - Janela: do marcador menos 10 min de sobreposição até no máximo 30 min depois, e nunca
 //   além de "agora − 2 min" (o webhook normal tem a vez). Primeira vez: últimas 24 h, em
-//   janelas de 30 min. Nunca antes de 7 dias (a Evolution é o arquivo; o Supabase guarda 7 dias).
+//   janelas de 30 min. Em dia, UMA janela curta por rodada: a que não passa do marcador não é
+//   pedida de novo (senão a rodada repetiria a última até acabar o prazo).
+//   Nunca antes de 7 dias (a Evolution é o arquivo; o Supabase guarda 7 dias).
 // - Só GRAVA. Não muda estado de conversa nem dispara message.received para o n8n (uma
 //   mensagem recuperada horas depois não deve gerar resposta automática atrasada). Conta as
 //   recuperadas para a saúde (A5).
@@ -36,7 +38,10 @@ export function nextWindow(reconciledUntil, nowS, sinceS = null) {
   let from = reconciledUntil ? reconciledUntil - OVERLAP_S : nowS - FIRST_LOOKBACK_S;
   from = Math.max(from, nowS - MAX_LOOKBACK_S, sinceS || 0);
   if (from >= ceil) return null;
-  return { from, to: Math.min(from + WINDOW_S, ceil) };
+  const to = Math.min(from + WINDOW_S, ceil);
+  // Já conferido até aqui: a sobreposição sozinha não é janela nova, e o marcador nunca recua.
+  if (reconciledUntil && to <= reconciledUntil) return null;
+  return { from, to };
 }
 
 // Linha de whatsapp_messages a partir de um registro do findMessages (mesmos campos do sync).

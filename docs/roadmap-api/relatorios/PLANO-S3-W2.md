@@ -1,6 +1,7 @@
 # Plano — destravar P1-S3 e P1-W2 (troca da chave da Evolution + `WEBHOOK_SECRET`)
 
-**Status:** só plano, **nada executado**. Quem executa é o Agadir, com o tutor.
+**Status:** **janela 0 FEITA em 04/11/2026** (imagem pelo digest e variáveis; resultado no bloco A do
+`ROTEIRO-SESSAO-TUTOR-1.md`). Janelas 1 a 3: só plano, **não executadas**. Quem executa é o Agadir, com o tutor.
 **Nenhum valor de segredo neste arquivo.** Os valores novos vão direto para o cofre da empresa
 e para os painéis (Railway / Vercel), nunca para o chat, o repo ou um print.
 
@@ -16,7 +17,7 @@ e para os painéis (Railway / Vercel), nunca para o chat, o repo ou um print.
   - Então ligar a variável **antes** de regravar a URL derruba o recebimento nesse intervalo.
   - As mensagens desse intervalo ficam na Evolution e voltam com **Importar conversas**
     (janela de 7 dias), mas **não disparam** `message.received` nem a pausa pelo celular.
-- **Atenção à imagem `:latest`:** mudar variável no Railway faz redeploy do serviço. Com
+- **Atenção à imagem `:latest`** (resolvido em 04/11: fixada pelo digest)**:** mudar variável no Railway faz redeploy do serviço. Com
   `evoapicloud/evolution-api:latest`, esse redeploy pode baixar uma versão nova da Evolution junto
   com a troca. Por isso o passo 0 fixa a versão.
 
@@ -48,7 +49,7 @@ rollback).
    | Variável | Recomendado | Efeito no FlowMate |
    | --- | --- | --- |
    | `DATABASE_SAVE_DATA_NEW_MESSAGE` | `true` (**não desligar**) | É o arquivo de mensagens: "Importar conversas", rolagem do histórico e a reconciliação (A4) leem daqui |
-   | `DATABASE_SAVE_DATA_HISTORIC` | `true` (decisão) | Grava o histórico que o WhatsApp manda ao parear (foi o que encheu o volume em 09/2026). `false` = depois de um QR novo, as conversas antigas não aparecem no "Importar" nem na rolagem; só o que chegar depois |
+   | `DATABASE_SAVE_DATA_HISTORIC` | `true` (decisão; **ficou `false`** em 04/11) | Grava o histórico que o WhatsApp manda ao parear (foi o que encheu o volume em 09/2026). `false` = depois de um QR novo, as conversas antigas não aparecem no "Importar" nem na rolagem; só o que chegar depois |
    | `DATABASE_SAVE_MESSAGE_UPDATE` | `false` | Status de entrega/leitura de cada mensagem; o FlowMate não usa. Economiza disco |
    | `DATABASE_SAVE_DATA_CHATS` / `_CONTACTS` | `true` | O sync usa `findChats` |
    | `DATABASE_SAVE_DATA_LABELS` | `false` | Etiquetas do WhatsApp Business; o FlowMate não usa |
