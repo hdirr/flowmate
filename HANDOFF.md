@@ -27,7 +27,7 @@
 > - **Histórico dos blocos:** tester n8n (E3, E4, E6), bloco de 2026-10-02 (W1, E5, E7, W3), 2ª sessão de 2026-10-02 (E5 fix, E1, E2, E0), 2026-10-06 (E0b + plano S3/W2). Commits citados em cada relatório.
 > - **Pendências acumuladas:** `docs/roadmap-api/relatorios/pendencias-P1-Z.md`.
 >
-> **WhatsApp — mensagens e mídia OK (confirmado pelo usuário em 2026-09-28):** `supabase_whatsapp_media.sql` foi rodada, o buraco de histórico foi recuperado e mensagens/mídia novas chegam em tempo real. Ver PENDÊNCIAS A0 pro que ainda falta (Railway, limpeza Atimos).
+> **WhatsApp — mensagens e mídia OK (confirmado pelo usuário em 2026-09-28):** `supabase_whatsapp_media.sql` foi rodada, o buraco de histórico foi recuperado e mensagens/mídia novas chegam em tempo real. Ver PENDÊNCIAS A0 pro que ainda falta (Railway, limpeza do cliente-piloto).
 >
 > **Criar grupo — corrigido e confirmado (2026-09-29):** o botão "Novo grupo" dava 502. Duas causas em cascata, corrigidas em `0e7d179`/`2a72397`: (1) o código só sabia ler erro no formato v1 (`err.message`), então qualquer falha da v2 virava "delivery_failed" sem pista — trocado pro helper `evo()`, que loga a resposta crua e extrai `response.message` (formato v2); (2) com o erro real visível, apareceu `instance requires property "subject"`: o `POST /group/create` da v2 usa o campo **`subject`**, não `groupName` (v1). Usuário confirmou criando grupo pela UI.
 >
@@ -139,7 +139,7 @@ select company_id, api_key, webhook_secret from company_integrations where compa
 7) **WhatsApp:** o dono loga no FlowMate → Configurações → WhatsApp → Conectar → escaneia o QR.
 
 ### Clientes
-- Nenhum cliente externo ativo. A **Clínica do Rafael** (parceria Atimos, company `f8a5a268-…`) foi **encerrada em 2026-09-26** — sem mais vínculo; empresa e usuário já excluídos do Supabase; instância Evolution e fluxo n8n ainda a remover.
+- Nenhum cliente externo ativo. A empresa do **cliente-piloto** foi **encerrada em 2026-09-26** — sem mais vínculo; empresa e usuário já excluídos do Supabase; instância Evolution e fluxo n8n ainda a remover.
 
 ## Grupos de WhatsApp
 Criação pela UI em `src/pages/Chats.jsx` (participantes = só contatos do CRM), chat de grupo com texto/mídia, filtro Todas|Conversas|Grupos, grupo ignora a regra de pausa `automation|human`. Automação **"Enviar p/ grupo"** (`send_whatsapp_group` em `Automations.jsx` + `lib/store.js`, `sender:'automation'`). Rotas `GET/POST /api/whatsapp/groups`. Filtros `@g.us` em `NewArrivals.jsx`/`NotificationBell.jsx`; `_lib/conversations.js` ignora `@g.us/@broadcast/@newsletter` para contatos. Migrações já rodadas: `supabase_groups.sql` (tabela `whatsapp_groups`) e `supabase_billing_columns.sql` (colunas de assinatura em `companies`/`pending_signups`; resolveu o 400 do shell do app).
