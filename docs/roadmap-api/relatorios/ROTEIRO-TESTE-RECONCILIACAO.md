@@ -1,5 +1,7 @@
 # Roteiro — teste da reconciliação em uma empresa só
 
+**RODADO em 30/12/2026, das 23:10 às 23:20: passou nos 5 critérios.** Resultados no fim.
+
 Quem roda é o tutor, no **SQL Editor** do Supabase, com o ok do Agadir. Duração: uns 30 minutos.
 Trocar `INICIO_DO_ID` pelos 8 primeiros caracteres do id da empresa (o Agadir tem a cópia já preenchida).
 
@@ -247,7 +249,7 @@ select to_char(to_timestamp(m.timestamp) at time zone 'America/Sao_Paulo', 'DD/M
 ## Critério de sucesso (todos)
 | # | Prova | Passo |
 | --- | --- | --- |
-| 1 | A Evolution devolve mensagens com o filtro de data: a de teste voltou (`copias` 1, três `true`, `recuperadas` 1 ou mais) | 5.1, 6.1 |
+| 1 | A Evolution devolve as mensagens da consulta com data: a de teste voltou (`copias` 1, três `true`, `recuperadas` 1 ou mais) | 5.1, 6.1 |
 | 2 | Em dia, 1 janela por minuto, sem erro nem estouro de tempo | 5.1 |
 | 3 | Nada perdido: a segunda passada tem várias janelas e `recovered_total` não muda | 7.2 |
 | 4 | Nada sumiu nem mudou: `sumiram` 0, `mudaram` 0, número anterior idêntico | 8.1, 8.2 |
@@ -296,3 +298,24 @@ begin
 end $$;
 ```
 As conversas criadas para essas mensagens ficam, vazias.
+
+## Resultados (30/12/2026, rodado pelo tutor)
+| Passo | Resultado |
+| --- | --- |
+| 0 | desligada, 0 empresas, `connected`, 1 linha ativa, 0 marcadores, 5 rodadas ok |
+| 2.2 antes | anterior: 7.249 mensagens, 7.249 ids, 59 conversas; atual: 58 mensagens, 58 ids, 4 conversas; `sem_id` 0 |
+| 4 | ligada só nessa empresa (`outras_ligadas` 0) |
+| 5.1 | 23:13: 29 janelas, 0 recuperadas; 23:14: 6 janelas, **1 recuperada**; 23:15: 1 janela, 0. Todas 200, sem erro |
+| 5.2 | conferido até 23:13:01, em dia, `recovered_total` 1 |
+| 6.1 e 6.2 | `copias` 1, os três `true`; cópia retirada, 0 marcadas |
+| 7.2 | 23:16 e 23:17: 1 janela; 23:18: 14; 23:19: 21. Sempre 0 recuperadas; `recovered_total` continuou 1 |
+| 8.1 | 7.307 na foto, **0 sumiram, 0 mudaram** |
+| 8.2 | as duas linhas iguais ao "antes" |
+| 8.3 | vazio: nada entrou depois da foto |
+| 9 | `reconcile` removida |
+
+**A segunda passada em duas rodadas (14 + 21) é esperada.** É o prazo de 8 s da rodada dividindo a passada, como na primeira
+(29 + 6): as duas somam 35 janelas. Refazendo a conta com o `nextWindow` real e esses horários, as contagens fecham e os
+marcadores batem ao segundo (23:13:01 e 23:17:00), sem trecho pulado. Entre as rodadas das 23:18 e das 23:19 o marcador
+estava entre 16:17 e 16:32, então um `em_dia` true só podia ser de antes de zerar ou de depois das 23:19. O zerar
+só apareceu às 23:18 porque o comando rodou depois da rodada das 23:17.

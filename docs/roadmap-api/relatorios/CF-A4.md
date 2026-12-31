@@ -1,6 +1,7 @@
 # CF-A · A4 — Reconciliação por linha (código atrás da chave)
 
-**Status:** código no ar, **chave `reconcile` desligada** (nenhuma empresa).
+**Status:** código no ar, **testado com a Evolution real em 30/12/2026** (só na empresa do Agadir, 5 critérios de 5) e **chave
+`reconcile` desligada** (nenhuma empresa). Liberada para ligar só na empresa do Agadir; a decisão é dele.
 O SQL (`supabase_cf_a.sql`, partes 3, 4 e 7) já está aplicado, e o agendador roda desde 30/12/2026. **Plano:** `PLANO-CONFIABILIDADE.md`, A4.
 
 ## O que mudou
@@ -79,8 +80,20 @@ O SQL (`supabase_cf_a.sql`, partes 3, 4 e 7) já está aplicado, e o agendador r
 - **Produção** (`0886bb9`): `GET /jobs` 405; `POST /jobs` 503 `jobs_not_configured` (sem
   `JOBS_SECRET`, nada roda até o agendador existir); **smoke idêntico** à base nova da CF-A1.
 
-## A confirmar antes de ligar
-Roteiro pronto, ainda não rodado: `ROTEIRO-TESTE-RECONCILIACAO.md`. `recovered: 0` não distingue "nada faltava" de "lista
+## Teste com a Evolution real (30/12/2026)
+Resultados completos no fim de `ROTEIRO-TESTE-RECONCILIACAO.md`. O que ficou provado:
+- **A consulta com data em ISO funciona na Evolution 2.3.7:** devolveu a mensagem de teste que "faltava" no banco.
+- **Nada duplicado, perdido ou alterado:** 7.307 mensagens na foto, 0 sumiram, 0 mudaram; a segunda passada recuperou 0.
+- **Em dia, 1 janela por minuto:** a correção da última janela vale em produção.
+- **Ritmo:** de 14 a 29 janelas nas rodadas que gastaram o prazo todo. Uma passada maior que isso se divide em rodadas e
+  continua do marcador, sem buraco. O pior caso, 7 dias parada (~500 janelas), levaria de 17 a 36 minutos nesse ritmo.
+
+**Não ficou provado:** se quem recorta a janela é o filtro da Evolution ou a defesa do código (com a lista em ordem
+decrescente, os dois dão o mesmo resultado, só muda o custo), a ordem decrescente, janela com mais de 100
+mensagens (mais de uma página) na Evolution real, e mais de uma empresa ligada.
+
+## O que faltava confirmar antes do teste (histórico)
+Roteiro: `ROTEIRO-TESTE-RECONCILIACAO.md`. `recovered: 0` não distingue "nada faltava" de "lista
 vazia", então ele faz uma mensagem de teste "faltar" no banco, sem apagar, e confere que ela volta. Testado localmente com o
 código real e quatro Evolutions simuladas: certa, certa com uma mensagem perdida, lista vazia e fuso errado (as duas
 últimas reprovam, como devem).

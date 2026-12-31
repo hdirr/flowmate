@@ -131,7 +131,7 @@ Configurações → WhatsApp a linha "Última troca", ou na consulta 0.1.
 (ou abrir uma sem mensagens recentes) ainda busca na Evolution mensagens do número antigo, só para exibir. Isso é
 das PARTES 1 e 2 e do código novo.
 **Provisório:** sem a limpeza por idade, o banco da empresa que trocou cresce até ~24 MB por mês, reusando antes o espaço livre da tabela (ver Estimativas), até a política nova.
-**Pendência antiga encontrada (CORRIGIDA em 30/12, `relatorios/CF-A4.md`; segue desligada):** em dia, a reconciliação repete a última janela até o
+**Pendência antiga encontrada (CORRIGIDA em 30/12, `relatorios/CF-A4.md`; testada na Evolution real em 30/12, segue desligada):** em dia, a reconciliação repete a última janela até o
 prazo da rodada acabar.
 **Testes:** servidor 21/21 e a tela real de Chats num servidor local, tudo com dados simulados.
 

@@ -21,8 +21,8 @@ import { companyLines, pickActive, lineIdOf } from './lines.js';
 //   recuperadas para a saúde (A5).
 // - Gravação idempotente: upsert em (company_id, message_id) — exige a chave única da PARTE 3.
 //
-// A confirmar na Evolution 2.3.7: o filtro messageTimestamp aceita data ISO em gte/lte
-// (o código converte data → segundos) e a página é `offset` (não `limit`).
+// Evolution 2.3.7: a consulta com messageTimestamp em data ISO (gte/lte) foi testada em produção em
+// 30/12/2026 (ROTEIRO-TESTE-RECONCILIACAO.md); a página é `offset` (não `limit`).
 
 export const WINDOW_S = 30 * 60;
 export const OVERLAP_S = 10 * 60;
