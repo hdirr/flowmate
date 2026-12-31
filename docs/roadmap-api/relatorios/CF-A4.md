@@ -80,6 +80,11 @@ O SQL (`supabase_cf_a.sql`, partes 3, 4 e 7) já está aplicado, e o agendador r
   `JOBS_SECRET`, nada roda até o agendador existir); **smoke idêntico** à base nova da CF-A1.
 
 ## A confirmar antes de ligar
+Roteiro pronto, ainda não rodado: `ROTEIRO-TESTE-RECONCILIACAO.md`. `recovered: 0` não distingue "nada faltava" de "lista
+vazia", então ele faz uma mensagem de teste "faltar" no banco, sem apagar, e confere que ela volta. Testado localmente com o
+código real e quatro Evolutions simuladas: certa, certa com uma mensagem perdida, lista vazia e fuso errado (as duas
+últimas reprovam, como devem).
+
 - **Formato do filtro de data** aceito pela Evolution 2.3.7 em `where.messageTimestamp` (o
   código manda data ISO; a fonte converte data → segundos). **Risco de buraco silencioso:** se a
   Evolution entender errado e devolver lista vazia, a janela passa como conferida.
